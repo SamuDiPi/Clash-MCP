@@ -57,7 +57,7 @@ Il file fa tre cose:
 - compila il componente con le librerie del Revit installato e lo copia tra i componenti aggiuntivi dell'utente;
 - apre `Clash-MCP.mcpb`, così Claude Desktop chiede se installare l'estensione.
 
-Se manca l'SDK .NET 8 di Microsoft lo installa con winget. Se la compilazione fallisce, gli errori restano nel file `installa-errori.txt` accanto a `Installa.cmd`.
+L'installatore legge dal Revit installato quale .NET usa, perché cambia con gli aggiornamenti di Revit 2025: 8 nelle prime versioni, 10 dove la libreria di Revit è la 25.5. Compila il componente per quello, e se manca l'SDK .NET adatto lo installa con winget. Se la compilazione fallisce, gli errori restano nel file `installa-errori.txt` accanto a `Installa.cmd`.
 
 Al primo avvio Revit chiede se caricare il componente, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
 
@@ -72,6 +72,8 @@ Il componente si compila solo dove ci sono le librerie di Revit, quindi il pacch
 3. Apri Revit e premi Autoprova. Solo se è superata il pacchetto va dato ad altri.
 
 Dentro il pacchetto ci sono l'estensione, il componente compilato, l'installatore, la licenza e le istruzioni. Le librerie di Revit non ci sono: il componente usa quelle del Revit di chi lo installa. I programmi non sono firmati, e Windows o Revit possono mostrare un avviso.
+
+Un pacchetto creato su un Revit che usa .NET 10 non funziona su un Revit 2025 più vecchio che usa ancora .NET 8: l'installatore se ne accorge e lo dice. Il contrario funziona.
 
 ### Cosa non è ancora stato provato
 
@@ -185,7 +187,7 @@ Di solito questi solidi sono accesi e spenti da un parametro sì/no della famigl
 
 ## Compilare e provare
 
-Serve l'SDK .NET 8.
+Serve l'SDK .NET 8 o successivo.
 
 ```
 dotnet build

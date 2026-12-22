@@ -6,8 +6,8 @@
 # Lavora in due modi, e sceglie da solo:
 #   - dal pacchetto pronto (accanto a questo file c'e' la cartella "pronto"): copia il
 #     componente gia' compilato e usa l'estensione gia' fatta. Non serve nient'altro.
-#   - dai sorgenti: compila qui, con le librerie del Revit installato. Serve l'SDK .NET 8,
-#     che viene installato se manca. Con -Pacchetto crea anche il pacchetto pronto da dare
+#   - dai sorgenti: compila qui, con le librerie del Revit installato. Serve l'SDK .NET della
+#     generazione usata da quel Revit (8 oppure 10), che viene installato se manca. Con -Pacchetto crea anche il pacchetto pronto da dare
 #     agli altri: e' l'unico modo di farlo, perche' il componente si compila solo dove c'e' Revit.
 #
 # Si avvia con un doppio clic su Installa.cmd o su Crea-pacchetto.cmd.
@@ -63,6 +63,17 @@ function Crea-Archivio($archivio, $voci) {
     }
 }
 
+# Il componente va compilato per il .NET su cui gira il Revit installato, che cambia con gli
+# aggiornamenti: lo dice la libreria di Revit stessa, nei suoi riferimenti. Viene solo letta.
+function Leggi-NetDiRevit($cartella) {
+    try {
+        $libreria = [Reflection.Assembly]::ReflectionOnlyLoadFrom((Join-Path $cartella "RevitAPI.dll"))
+        $riferimento = $libreria.GetReferencedAssemblies() | Where-Object { $_.Name -eq "System.Runtime" } | Select-Object -First 1
+        if ($riferimento -and $riferimento.Version.Major -ge 8) { return [int]$riferimento.Version.Major }
+    } catch { }
+    return 8
+}
+
 Write-Host "Installazione di Clash-MCP" -ForegroundColor White
 if ($daPronto) { Write-Host "Dal pacchetto pronto: non c'e' niente da compilare." }
 
@@ -81,18 +92,38 @@ if (-not $SenzaRevit) {
     }
 }
 
+$netRevit = 8
+if (-not $SenzaRevit) {
+    $netRevit = Leggi-NetDiRevit $CartellaRevit
+    Write-Host "Il Revit installato usa .NET $netRevit."
+}
+if ($daPronto -and -not $SenzaRevit) {
+    $netPacchetto = 8
+    if (Test-Path (Join-Path $pronto "net.txt")) { $netPacchetto = [int](Get-Content (Join-Path $pronto "net.txt") | Select-Object -First 1) }
+    if ($netPacchetto -gt $netRevit) {
+        Ferma "Questo pacchetto e' fatto per un Revit $AnnoRevit che usa .NET $netPacchetto, mentre quello installato qui usa .NET $netRevit. Aggiorna Revit $AnnoRevit all'ultimo aggiornamento, oppure chiedi un pacchetto creato su un Revit come il tuo."
+    }
+}
+
 if (-not $daPronto) {
     Passo "Strumenti di compilazione"
+    # Serve un SDK almeno della generazione del .NET di Revit: uno piu' nuovo compila anche per le precedenti.
     $sdk = $null
-    if (Get-Command dotnet -ErrorAction SilentlyContinue) { $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(8|9|1\d)\." } }
+    if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+        $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(\d+)\." -and [int]$Matches[1] -ge $netRevit }
+    }
     if (-not $sdk) {
-        Write-Host "Manca l'SDK .NET 8 di Microsoft: lo installo con winget (qualche minuto)."
+        Write-Host "Manca l'SDK .NET $netRevit di Microsoft: lo installo con winget (qualche minuto)."
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Ferma "Manca anche winget. Installa a mano l'SDK .NET 8 da https://dotnet.microsoft.com/download/dotnet/8.0 e ripeti."
+            Ferma "Manca anche winget. Installa a mano l'SDK .NET $netRevit da https://dotnet.microsoft.com/download/dotnet/$netRevit.0 e ripeti."
         }
-        winget install --id Microsoft.DotNet.SDK.8 -e --accept-package-agreements --accept-source-agreements --disable-interactivity
+        winget install --id "Microsoft.DotNet.SDK.$netRevit" -e --accept-package-agreements --accept-source-agreements --disable-interactivity
         $env:Path = "$env:ProgramFiles\dotnet;$env:Path"
-        if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) { Ferma "L'SDK .NET 8 non si e' installato. Installalo a mano e ripeti." }
+        $sdk = $null
+        if (Get-Command dotnet -ErrorAction SilentlyContinue) {
+            $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(\d+)\." -and [int]$Matches[1] -ge $netRevit }
+        }
+        if (-not $sdk) { Ferma "L'SDK .NET $netRevit non si e' installato. Installalo a mano da https://dotnet.microsoft.com/download/dotnet/$netRevit.0 e ripeti." }
     }
     Write-Host "Presenti."
 }
@@ -140,7 +171,7 @@ if (-not $SenzaRevit) {
         Get-ChildItem $componente | Unblock-File -ErrorAction SilentlyContinue
         Unblock-File (Join-Path $CartellaComponenti "ClashMcp.addin") -ErrorAction SilentlyContinue
     } else {
-        Compila "La compilazione del componente per Revit" "build `"$qui\src\ClashMcp.Revit`" -c Release -p:Deploy=true -p:RevitYear=$AnnoRevit -p:RevitApiDir=`"$CartellaRevit`" -p:AddinsDir=`"$CartellaComponenti`" --nologo"
+        Compila "La compilazione del componente per Revit" "build `"$qui\src\ClashMcp.Revit`" -c Release -p:Deploy=true -p:RevitYear=$AnnoRevit -p:RevitNet=$netRevit -p:TreatWarningsAsErrors=false -p:RevitApiDir=`"$CartellaRevit`" -p:AddinsDir=`"$CartellaComponenti`" --nologo"
     }
     if (-not (Test-Path (Join-Path $componente "ClashMcp.Revit.dll"))) { Ferma "Il componente non e' stato copiato in $componente." }
     Write-Host "Installato in $CartellaComponenti"
@@ -155,7 +186,9 @@ $archivio = Join-Path $qui "Clash-MCP-$versione.zip"
 if ($Pacchetto) {
     Passo "Pacchetto pronto"
     $nota = Join-Path $env:TEMP ("clash-mcp-versione-" + [guid]::NewGuid().ToString("N") + ".txt")
+    $notaNet = Join-Path $env:TEMP ("clash-mcp-net-" + [guid]::NewGuid().ToString("N") + ".txt")
     [IO.File]::WriteAllText($nota, $versione)
+    [IO.File]::WriteAllText($notaNet, "$netRevit")
     try {
         $voci = @(
             @((Join-Path $qui "Installa.cmd"), "Installa.cmd"),
@@ -164,12 +197,13 @@ if ($Pacchetto) {
             @((Join-Path $qui "LEGGIMI-pacchetto.txt"), "LEGGIMI.txt"),
             @($fileEstensione, "Clash-MCP.mcpb"),
             @($nota, "pronto/versione.txt"),
+            @($notaNet, "pronto/net.txt"),
             @((Join-Path $CartellaComponenti "ClashMcp.addin"), "pronto/revit/ClashMcp.addin")
         )
         foreach ($file in Get-ChildItem $componente -File) { $voci += ,@($file.FullName, "pronto/revit/ClashMcp/$($file.Name)") }
         Crea-Archivio $archivio $voci
     } finally {
-        Remove-Item $nota -Force -ErrorAction SilentlyContinue
+        Remove-Item $nota, $notaNet -Force -ErrorAction SilentlyContinue
     }
     Write-Host "Creato: $archivio"
 }

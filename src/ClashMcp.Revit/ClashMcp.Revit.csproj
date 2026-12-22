@@ -7,10 +7,15 @@
 
       dotnet build src/ClashMcp.Revit                 build
       dotnet build src/ClashMcp.Revit -p:Deploy=true  build and install for the current user
+
+    The add-in must target the .NET that the installed Revit runs on: 8 for the first
+    releases of Revit 2025, 10 where its API library (25.5) asks for System.Runtime 10.
+    Pass -p:RevitNet=10 in that case; installa.ps1 reads it from the installed Revit.
   -->
 
   <PropertyGroup>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <RevitNet Condition="'$(RevitNet)' == ''">8</RevitNet>
+    <TargetFramework>net$(RevitNet).0-windows</TargetFramework>
     <PlatformTarget>x64</PlatformTarget>
     <EnableDynamicLoading>true</EnableDynamicLoading>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
