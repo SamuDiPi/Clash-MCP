@@ -45,6 +45,19 @@ Una regola dà una gravità (critica, maggiore, minore, trascurabile) a tutte le
 - Un dato mancante non soddisfa nessuna condizione, tranne `missing`.
 - Le interferenze che nessuna regola copre restano "non classificate": sono quelle su cui serve ancora un giudizio.
 
+## Geometria che non è un oggetto
+
+Molte famiglie contengono solidi che non sono oggetti fisici: il raggio di copertura di un rivelatore, il cono di luce di una lampada, una zona di manutenzione. Un controllo che guarda l'elemento intero li conta come interferenze.
+
+Di solito questi solidi sono accesi e spenti da un parametro sì/no della famiglia.
+
+- La ricerca lavora sui singoli solidi di ogni elemento, non sull'elemento intero.
+- I solidi spenti e le sorgenti luminose non vengono mai controllati.
+- Lo strumento `list_geometry_parts` elenca le parti presenti in una categoria: il corpo, i solidi di ogni sottocategoria e quelli comandati da un parametro sì/no, con il volume medio e in quanti elementi il parametro è acceso. Una parte molto più grande del corpo degli elementi è il segnale tipico.
+- Un'**esclusione** toglie dalla ricerca i solidi comandati da un parametro, anche dove è acceso, oppure quelli di una sottocategoria. Il corpo dell'elemento resta controllato: un rivelatore dentro un canale è ancora un'interferenza.
+- Come le regole, un'esclusione viene proposta con una motivazione e vale solo dopo l'approvazione della persona. All'approvazione le interferenze registrate su quella geometria vengono tolte dal registro, non segnate come risolte.
+- Ogni interferenza riporta la parte coinvolta, e le regole possono usarla con il campo `part`.
+
 ## Compilare e provare
 
 Serve l'SDK .NET 8.

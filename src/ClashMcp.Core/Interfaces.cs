@@ -11,8 +11,20 @@ public interface IModelSource
 
     ModelSummary Describe();
 
-    /// <summary>Runs the geometric search of a test. May take minutes; reports (done, total).</summary>
-    IReadOnlyList<RawClash> FindClashes(TestDefinition test, Action<int, int> progress);
+    /// <summary>
+    /// The parts of the geometry of the elements of the given categories: the body, the solids
+    /// of each subcategory, and the solids that a yes/no family parameter shows and hides, so
+    /// that non-physical geometry can be recognised before it produces clashes.
+    /// </summary>
+    IReadOnlyList<GeometryPart> DescribeGeometry(IReadOnlyList<string> categories);
+
+    /// <summary>
+    /// Runs the geometric search of a test. May take minutes; reports (done, total).
+    /// Solids covered by an exclusion are left out on both sides, also when the parameter that
+    /// switches them is on in the model; solids switched off are never checked. Each element of a clash
+    /// carries the part that clashes, preferring the body when several parts do.
+    /// </summary>
+    IReadOnlyList<RawClash> FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress);
 
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
@@ -32,4 +44,6 @@ public interface IApprover
     string UserName { get; }
     Decision ConfirmRule(Rule rule, RulePreview preview);
     Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note);
+    /// <param name="openClashes">Open clashes that exist only because of this geometry and would be removed.</param>
+    Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);
 }

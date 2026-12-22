@@ -34,7 +34,7 @@ public static class Tools
             ["type"] = "object",
             ["properties"] = Props(
                 ("side", Str("a, b or any (default). Conditions on a and b must hold for the two different elements, in either order.")),
-                ("field", Str("category, name, level, system, sizeMm, document, param:<parameter name> for an element; volumeCm3, verified, clashLevel for the clash.")),
+                ("field", Str("category, name, level, system, sizeMm, document, part (param:<name> or subcategory of the clashing solid, missing for the body), param:<parameter name> for an element; volumeCm3, verified, clashLevel for the clash.")),
                 ("op", Str("eq, neq, contains, in (values separated by ;), lt, lte, gt, gte, exists, missing. Missing data satisfies only 'missing'.")),
                 ("value", Str("The value to compare with. Not needed for exists and missing."))),
             ["required"] = new JsonArray("field", "op"),
@@ -186,6 +186,38 @@ public static class Tools
                 Schema(Props(("id", Str("Rule id, like R3."))), "id"),
                 (s, a) => { s.WithdrawRule(a.Str("id") ?? ""); return new { withdrawn = true }; }),
 
+            new("list_geometry_parts",
+                "The parts of the geometry of the elements of the given categories: the body, the solids of each subcategory, and the solids that a yes/no family parameter shows and hides (with how many elements have it on). Each comes with element count, average volume and the exclusion that names it. Use it when clashes look unreal: families often contain geometry that is not a physical object (coverage radius of a detector, clearance or maintenance zone, light cone), usually switched by a yes/no parameter. A part much larger than the body of its elements is a strong hint. Solids switched off and light sources are never checked.",
+                Schema(Props(("categories", StrList("Category names as model_info lists them."))), "categories"),
+                (s, a) => s.DescribeGeometry(a.List("categories"))),
+
+            new("list_exclusions", "The geometry exclusions of the model: approved (left out of every search), proposed and rejected, each with its reason.",
+                Schema(new JsonObject()),
+                (s, a) => s.ListExclusions()),
+
+            new("propose_exclusion",
+                "Proposes to leave some solids out of the clash search because they are not a physical object: either the solids switched by a yes/no parameter (left out even where the parameter is on) or those of a subcategory. Give one of the two. The body of the elements is still checked. A proposal changes nothing until the user approves it with request_exclusion_approval. Do not propose it for geometry that is physical but unimportant: that is what rules are for.",
+                Schema(Props(
+                    ("parameter", Str("Name of the yes/no parameter as list_geometry_parts gives it.")),
+                    ("subcategory", Str("Or: subcategory name as list_geometry_parts gives it.")),
+                    ("category", Str("Category of the elements. Omit to apply to every category.")),
+                    ("reason", Str("Why this geometry is not a physical object. Mandatory."))),
+                    "reason"),
+                (s, a) => s.ProposeExclusion(a.Str("category"), a.Str("subcategory"), a.Str("parameter"), a.Str("reason") ?? "", "assistant")),
+
+            new("request_exclusion_approval",
+                "Shows a proposed exclusion to the user in the modelling program and waits for their answer. On approval the open clashes recorded on that geometry are removed from the register; run the tests again afterwards.",
+                Schema(Props(("id", Str("Exclusion id, like X2."))), "id"),
+                (s, a) =>
+                {
+                    (GeometryExclusion exclusion, Decision decision, int removed) = s.RequestExclusionApproval(a.Str("id") ?? "");
+                    return new { userDecision = decision.ToString(), exclusion, removedClashes = removed };
+                }),
+
+            new("withdraw_exclusion", "Removes an exclusion that is still a proposal or was rejected. Approved exclusions can be retired only by the user.",
+                Schema(Props(("id", Str("Exclusion id, like X2."))), "id"),
+                (s, a) => { s.WithdrawExclusion(a.Str("id") ?? ""); return new { withdrawn = true }; }),
+
             new("export_bcf",
                 "Exports the filtered clashes as a BCF 2.1 file to send to other designers. The file goes in the clash-export folder next to the register.",
                 Schema(With(filter,
@@ -233,6 +265,7 @@ public static class Tools
         name = e.Name,
         system = e.System,
         sizeMm = e.SizeMm,
+        part = e.Part,
         document = e.Document.Length == 0 ? null : e.Document,
     };
 

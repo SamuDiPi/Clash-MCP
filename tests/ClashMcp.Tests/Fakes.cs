@@ -24,13 +24,20 @@ sealed class FakeSource : IModelSource
         Categories = { ["Pipes"] = 10, ["Structural Framing"] = 40 },
     };
 
-    public IReadOnlyList<RawClash> FindClashes(TestDefinition test, Action<int, int> progress)
+    public List<GeometryPart> Parts = new();
+    public IReadOnlyList<GeometryPart> DescribeGeometry(IReadOnlyList<string> categories) =>
+        Parts.Where(p => categories.Contains(p.Category, StringComparer.OrdinalIgnoreCase))
+             .Select(p => new GeometryPart { Category = p.Category, Subcategory = p.Subcategory, Parameter = p.Parameter, SwitchedOn = p.SwitchedOn, Elements = p.Elements, Solids = p.Solids, AverageVolumeCm3 = p.AverageVolumeCm3, AlwaysExcluded = p.AlwaysExcluded }).ToList();
+
+    /// <summary>Like the real search: a clash on an excluded part is not reported.</summary>
+    public IReadOnlyList<RawClash> FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress)
     {
+        List<RawClash> kept = Next.Where(c => !exclusions.Any(x => x.Covers(c.A.Category, c.A.Part) || x.Covers(c.B.Category, c.B.Part))).ToList();
         progress(0, Next.Count);
         if (DelayMs > 0) Thread.Sleep(DelayMs);
         if (Fail is not null) throw Fail;
         progress(Next.Count, Next.Count);
-        return Next.ToList();
+        return kept;
     }
 
     public ElementInfo? GetElement(ElementRef element) =>
@@ -46,17 +53,19 @@ sealed class FakeApprover : IApprover
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note) { Asked++; return Answer; }
+    public int LastAffected;
+    public Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes) { Asked++; LastAffected = openClashes; return Answer; }
 }
 
 static class Make
 {
     public static ElementInfo El(long id, string category, string? system = null, double? size = null, string? level = "L1",
-        string document = "", params (string, string)[] parameters)
+        string document = "", string? part = null, params (string, string)[] parameters)
     {
         var e = new ElementInfo
         {
             Id = id, UniqueId = "u" + id, Category = category, Name = category + " type", System = system,
-            SizeMm = size, Level = level, Document = document,
+            SizeMm = size, Level = level, Document = document, Part = part,
         };
         foreach ((string k, string v) in parameters) e.Params[k] = v;
         return e;

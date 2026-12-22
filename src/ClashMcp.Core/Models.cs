@@ -17,6 +17,12 @@ public sealed class ElementInfo
     public string? System { get; set; }
     /// <summary>Diameter, or the largest side of the cross-section.</summary>
     public double? SizeMm { get; set; }
+    /// <summary>
+    /// The part of the element that takes part in the clash: "param:name" when the solid is
+    /// switched by a yes/no parameter, otherwise its subcategory, null for the body of the
+    /// element. Tells a detector from its coverage volume.
+    /// </summary>
+    public string? Part { get; set; }
     public Dictionary<string, string> Params { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Stable identity of the element inside the project.</summary>
@@ -124,6 +130,65 @@ public sealed class Rule
     public DateTime? DecidedAt { get; set; }
 }
 
+/// <summary>
+/// Geometry that is drawn in a family but is not a physical object: the coverage radius of a
+/// detector, the light cone of a fixture, a maintenance zone. An approved exclusion keeps the
+/// solids of that subcategory out of the search, while the body of the element is still checked.
+/// </summary>
+public sealed class GeometryExclusion
+{
+    public string Id { get; set; } = "";
+    /// <summary>Category of the elements; null applies to every category.</summary>
+    public string? Category { get; set; }
+    /// <summary>The solids of this subcategory are left out. Empty when the exclusion is by parameter.</summary>
+    public string Subcategory { get; set; } = "";
+    /// <summary>
+    /// Or: the solids switched on and off by this yes/no parameter of the family are left out,
+    /// whatever its value in the model. This is how coverage volumes are usually built.
+    /// </summary>
+    public string? Parameter { get; set; }
+    public string Reason { get; set; } = "";
+    public RuleState State { get; set; }
+    public string ProposedBy { get; set; } = "";
+    public string? DecidedBy { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime? DecidedAt { get; set; }
+
+    /// <summary>The name a clash carries in ElementInfo.Part when it is on this geometry.</summary>
+    public string PartName() => GeometryPart.NameOf(Subcategory, Parameter);
+
+    public bool Covers(string category, string? part) =>
+        part is not null && string.Equals(part, PartName(), StringComparison.OrdinalIgnoreCase) &&
+        (Category is null || string.Equals(Category, category, StringComparison.OrdinalIgnoreCase));
+}
+
+/// <summary>One subcategory of solids found in the elements of a category.</summary>
+public sealed class GeometryPart
+{
+    public string Category { get; set; } = "";
+    /// <summary>Empty for the body of the elements.</summary>
+    public string Subcategory { get; set; } = "";
+    /// <summary>The yes/no family parameter that shows and hides these solids, if there is one.</summary>
+    public string? Parameter { get; set; }
+    /// <summary>Elements in which the parameter is on now, so the solids are present in the model.</summary>
+    public int? SwitchedOn { get; set; }
+    public int Elements { get; set; }
+    public int Solids { get; set; }
+    /// <summary>Average volume of this part in one element.</summary>
+    public double AverageVolumeCm3 { get; set; }
+    /// <summary>Never checked, whatever the exclusions say: light sources, which are not objects.</summary>
+    public bool AlwaysExcluded { get; set; }
+    /// <summary>Id of the approved or proposed exclusion that names this part, filled by the register.</summary>
+    public string? Exclusion { get; set; }
+    public string? ExclusionState { get; set; }
+
+    /// <summary>Empty for the body; "param:name" for parameter-driven solids, which wins over the subcategory.</summary>
+    public string PartName() => NameOf(Subcategory, Parameter);
+
+    public static string NameOf(string subcategory, string? parameter) =>
+        string.IsNullOrEmpty(parameter) ? subcategory : RuleEngine.ParamPrefix + parameter;
+}
+
 public sealed class RunRecord
 {
     public string Test { get; set; } = "";
@@ -139,6 +204,8 @@ public sealed class ProjectData
 {
     public int Version { get; set; } = 1;
     public int NextRuleNumber { get; set; } = 1;
+    public int NextExclusionNumber { get; set; } = 1;
+    public List<GeometryExclusion> Exclusions { get; set; } = new();
     public List<TestDefinition> Tests { get; set; } = new();
     public List<Rule> Rules { get; set; } = new();
     public List<Clash> Clashes { get; set; } = new();

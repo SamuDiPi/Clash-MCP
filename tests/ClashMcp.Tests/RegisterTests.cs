@@ -284,6 +284,86 @@ public class RegisterTests
     }
 
     [Fact]
+    public void Geometry_that_is_not_an_object_is_left_out_only_after_the_user_agrees()
+    {
+        var (service, source, approver) = Service();
+        source.Parts = new()
+        {
+            new GeometryPart { Category = "Fire Alarm Devices", Subcategory = "", Elements = 12, Solids = 12, AverageVolumeCm3 = 300 },
+            new GeometryPart { Category = "Fire Alarm Devices", Subcategory = "Coverage", Elements = 12, Solids = 12, AverageVolumeCm3 = 9_000_000 },
+            new GeometryPart { Category = "Pipes", Subcategory = "", Elements = 4, Solids = 4, AverageVolumeCm3 = 2000 },
+        };
+        ElementInfo Detector(long id, string? part) => El(id, "Fire Alarm Devices", part: part);
+        source.Next = new()
+        {
+            Raw(Detector(1, "Coverage"), El(10, "Ducts")),          // the coverage radius crosses a duct: not a clash
+            Raw(Detector(2, "Coverage"), El(11, "Structural Framing")),
+            Raw(Detector(3, null), El(12, "Ducts")),                // the detector itself is inside a duct: a real clash
+            Raw(El(20, "Lighting Fixtures", part: "Coverage"), El(13, "Ducts")),
+        };
+        service.RunTest(T, 10);
+        Assert.Equal(4, service.Query(new ClashFilter()).Count);
+
+        // The part is visible to rules too.
+        Assert.True(RuleEngine.Matches(Rule(Severity.Negligible, If("part", "eq", "coverage", "a"), If("category", "eq", "Ducts", "b")),
+            service.Query(new ClashFilter()).First(c => c.A.Id == 1 || c.B.Id == 1)));
+
+        Assert.Throws<ArgumentException>(() => service.ProposeExclusion("Fire Alarm Devices", " ", null, "body", "assistant"));
+        Assert.Throws<ArgumentException>(() => service.ProposeExclusion("Fire Alarm Devices", "Coverage", "Show coverage", "both", "assistant"));
+        Assert.Throws<ArgumentException>(() => service.ProposeExclusion("Fire Alarm Devices", "Coverage", null, "", "assistant"));
+        GeometryExclusion x = service.ProposeExclusion("fire alarm devices", "Coverage", null, "Coverage radius of the detector, drawn as a solid.", "assistant");
+        Assert.Throws<InvalidOperationException>(() => service.ProposeExclusion("Fire Alarm Devices", "coverage", null, "again", "assistant"));
+
+        List<GeometryPart> parts = service.DescribeGeometry(new[] { "Fire Alarm Devices" });
+        Assert.Equal(2, parts.Count);
+        Assert.Equal((x.Id, "Proposed"), (parts.Single(p => p.Subcategory == "Coverage").Exclusion, parts.Single(p => p.Subcategory == "Coverage").ExclusionState));
+        Assert.Null(parts.Single(p => p.Subcategory == "").Exclusion);
+
+        // Proposed only: the search still reports everything.
+        service.RunTest(T, 10);
+        Assert.Equal(4, service.Query(new ClashFilter()).Count);
+
+        approver.Answer = Decision.Approved;
+        var answer = service.RequestExclusionApproval(x.Id);
+        Assert.Equal((Decision.Approved, 2, 2), (answer.Decision, answer.Removed, approver.LastAffected));
+        Assert.Equal("tester", service.ListExclusions().Single().DecidedBy);
+
+        // Removed, not "resolved": they never were clashes. The detector body and the other category stay.
+        List<Clash> left = service.Query(new ClashFilter { IncludeResolved = true });
+        Assert.Equal(new long[] { 3, 20 }, left.Select(c => c.A.Id).OrderBy(i => i).ToArray());
+
+        RunSummary run = service.RunTest(T, 10);
+        Assert.Equal((2, 0, 0), (run.Found, run.New, run.Resolved));
+        Assert.Throws<InvalidOperationException>(() => service.WithdrawExclusion(x.Id));
+    }
+
+    [Fact]
+    public void Geometry_switched_by_a_yes_no_parameter_can_be_left_out_by_naming_the_parameter()
+    {
+        var (service, source, approver) = Service();
+        source.Parts = new()
+        {
+            new GeometryPart { Category = "Fire Alarm Devices", Elements = 12, Solids = 12, AverageVolumeCm3 = 300 },
+            new GeometryPart { Category = "Fire Alarm Devices", Parameter = "Show coverage", SwitchedOn = 5, Elements = 12, Solids = 12, AverageVolumeCm3 = 9_000_000 },
+        };
+        source.Next = new()
+        {
+            Raw(El(1, "Fire Alarm Devices", part: "param:Show coverage"), El(10, "Ducts")),
+            Raw(El(2, "Fire Alarm Devices"), El(11, "Ducts")),
+        };
+        service.RunTest(T, 10);
+
+        GeometryExclusion x = service.ProposeExclusion(null, null, " Show coverage ", "Coverage radius, shown for the plans.", "assistant");
+        Assert.Equal(("Show coverage", "", "param:Show coverage"), (x.Parameter, x.Subcategory, x.PartName()));
+        GeometryPart part = service.DescribeGeometry(new[] { "Fire Alarm Devices" }).Single(p => p.Parameter is not null);
+        Assert.Equal((x.Id, 5), (part.Exclusion, part.SwitchedOn));
+
+        Assert.Equal(1, service.RequestExclusionApproval(x.Id).Removed);
+        Assert.Equal(2L, service.Query(new ClashFilter()).Single().A.Id);
+        Assert.Equal((1, 0), (service.RunTest(T, 10).Found, approver.Asked - 1));
+    }
+
+    [Fact]
     public void Without_a_model_every_call_says_so()
     {
         var (service, source, _) = Service();

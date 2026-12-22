@@ -114,6 +114,7 @@ public sealed class ClashService
                 openBySeverity = BySeverity(_data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active)),
                 rulesApproved = _data.Rules.Count(r => r.State == RuleState.Approved),
                 rulesWaitingForApproval = _data.Rules.Count(r => r.State == RuleState.Proposed),
+                geometryExclusionsApproved = _data.Exclusions.Count(x => x.State == RuleState.Approved),
             };
         }
     }
@@ -179,10 +180,12 @@ public sealed class ClashService
         Sync();
         TestDefinition test;
         lock (_lock) test = Find(name) ?? throw new KeyNotFoundException($"No test named '{name}'.");
+        List<GeometryExclusion> exclusions;
+        lock (_lock) exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
         var run = new RunState { Test = test.Name };
         run.Task = Task.Run(() =>
         {
-            IReadOnlyList<RawClash> raw = _source.FindClashes(test, (done, total) => { run.Done = done; run.Total = total; });
+            IReadOnlyList<RawClash> raw = _source.FindClashes(test, exclusions, (done, total) => { run.Done = done; run.Total = total; });
             lock (_lock)
             {
                 RunSummary summary = Merge(test, raw);
@@ -529,6 +532,126 @@ public sealed class ClashService
     void Reclassify()
     {
         foreach (Clash c in _data.Clashes.Where(c => c.Status != ClashStatus.Resolved)) RuleEngine.Classify(c, _data.Rules);
+    }
+
+    // ---- non-physical geometry -----------------------------------------
+
+    /// <summary>The parts of the geometry of the given categories, each with the exclusion that names it.</summary>
+    public List<GeometryPart> DescribeGeometry(IReadOnlyList<string> categories)
+    {
+        if (categories.Count == 0) throw new ArgumentException("Give at least one category.");
+        Sync();
+        List<GeometryPart> parts = _source.DescribeGeometry(categories).ToList();
+        lock (_lock)
+        {
+            foreach (GeometryPart part in parts.Where(p => p.PartName().Length > 0))
+            {
+                GeometryExclusion? x = _data.Exclusions.Where(e => e.State != RuleState.Rejected && e.Covers(part.Category, part.PartName()))
+                                            .OrderBy(e => e.State == RuleState.Approved ? 0 : 1).FirstOrDefault();
+                part.Exclusion = x?.Id;
+                part.ExclusionState = x?.State.ToString();
+            }
+        }
+        return parts.OrderBy(p => p.Category, StringComparer.OrdinalIgnoreCase).ThenBy(p => p.PartName(), StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public List<GeometryExclusion> ListExclusions()
+    {
+        Sync();
+        lock (_lock) return _data.Exclusions.ToList();
+    }
+
+    /// <summary>Records an exclusion as a proposal. The search ignores it until a person approves it.</summary>
+    public GeometryExclusion ProposeExclusion(string? category, string? subcategory, string? parameter, string reason, string proposedBy)
+    {
+        subcategory = (subcategory ?? "").Trim();
+        parameter = string.IsNullOrWhiteSpace(parameter) ? null : parameter.Trim();
+        if ((subcategory.Length == 0) == (parameter is null))
+            throw new ArgumentException("Give either the subcategory or the yes/no parameter that switches the geometry: the body of an element cannot be excluded.");
+        if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("The reason is required.");
+        Sync();
+        lock (_lock)
+        {
+            category = string.IsNullOrWhiteSpace(category) ? null : category.Trim();
+            string partName = GeometryPart.NameOf(subcategory, parameter);
+            GeometryExclusion? same = _data.Exclusions.FirstOrDefault(e => e.State != RuleState.Rejected &&
+                string.Equals(e.PartName(), partName, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(e.Category, category, StringComparison.OrdinalIgnoreCase));
+            if (same is not null) throw new InvalidOperationException($"Exclusion {same.Id} already names this geometry ({same.State}).");
+            var exclusion = new GeometryExclusion
+            {
+                Id = "X" + _data.NextExclusionNumber++,
+                Category = category,
+                Subcategory = subcategory,
+                Parameter = parameter,
+                Reason = reason,
+                State = RuleState.Proposed,
+                ProposedBy = proposedBy,
+                CreatedAt = Clock(),
+            };
+            _data.Exclusions.Add(exclusion);
+            Save();
+            return exclusion;
+        }
+    }
+
+    GeometryExclusion ExclusionById(string id) =>
+        _data.Exclusions.FirstOrDefault(e => string.Equals(e.Id, id, StringComparison.OrdinalIgnoreCase))
+        ?? throw new KeyNotFoundException($"No exclusion with id '{id}'.");
+
+    static bool DueTo(GeometryExclusion x, Clash c) => x.Covers(c.A.Category, c.A.Part) || x.Covers(c.B.Category, c.B.Part);
+
+    /// <summary>
+    /// Asks the person at the model to approve an exclusion. On approval the open clashes recorded
+    /// on that geometry are removed: they were never clashes. If the bodies clash too, the next run finds them.
+    /// </summary>
+    public (GeometryExclusion Exclusion, Decision Decision, int Removed) RequestExclusionApproval(string id)
+    {
+        Sync();
+        GeometryExclusion exclusion;
+        int affected;
+        lock (_lock)
+        {
+            exclusion = ExclusionById(id);
+            if (exclusion.State != RuleState.Proposed) throw new InvalidOperationException($"Exclusion {exclusion.Id} is already {exclusion.State}.");
+            affected = _data.Clashes.Count(c => c.Status != ClashStatus.Resolved && DueTo(exclusion, c));
+        }
+        Decision decision = _approver.ConfirmExclusion(exclusion, affected);
+        lock (_lock)
+        {
+            if (decision == Decision.Later) return (exclusion, decision, 0);
+            exclusion.State = decision == Decision.Approved ? RuleState.Approved : RuleState.Rejected;
+            exclusion.DecidedBy = _approver.UserName;
+            exclusion.DecidedAt = Clock();
+            int removed = decision == Decision.Approved ? _data.Clashes.RemoveAll(c => DueTo(exclusion, c)) : 0;
+            Save();
+            return (exclusion, decision, removed);
+        }
+    }
+
+    /// <summary>Removes an exclusion that is still a proposal or was rejected.</summary>
+    public void WithdrawExclusion(string id)
+    {
+        Sync();
+        lock (_lock)
+        {
+            GeometryExclusion exclusion = ExclusionById(id);
+            if (exclusion.State == RuleState.Approved)
+                throw new InvalidOperationException($"Exclusion {exclusion.Id} is approved: only the person at the model can retire it.");
+            _data.Exclusions.Remove(exclusion);
+            Save();
+        }
+    }
+
+    /// <summary>Removes an approved exclusion. For the add-in interface, not for the assistant.</summary>
+    public void RetireExclusion(string id)
+    {
+        Sync();
+        lock (_lock)
+        {
+            _data.Exclusions.Remove(ExclusionById(id));
+            Save();
+        }
     }
 
     // ---- export ----------------------------------------------------------
