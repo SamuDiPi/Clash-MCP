@@ -705,7 +705,7 @@ public sealed class RevitModelSource : IModelSource
 
     // ---- view ------------------------------------------------------------
 
-    public void Show(IReadOnlyList<ElementRef> elements, bool sectionBox) => _bridge.Run(app =>
+    public ViewImage? Show(IReadOnlyList<ElementRef> elements, bool sectionBox, ImageKind image = ImageKind.None) => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
         UIDocument ui = app.ActiveUIDocument;
@@ -739,6 +739,7 @@ public sealed class RevitModelSource : IModelSource
                 });
             }
             else view.IsSectionBoxActive = false;
+            Outline(doc, view, hostIds);
             transaction.Commit();
         }
 
@@ -746,7 +747,67 @@ public sealed class RevitModelSource : IModelSource
         ui.Selection.SetElementIds(hostIds);
         if (hostIds.Count > 0) ui.ShowElements(hostIds);
         else ui.GetOpenUIViews().FirstOrDefault(v => v.ViewId == view.Id)?.ZoomToFit();
+
+        // Only a cut view is worth a picture: without the cut it would show the whole building.
+        return image != ImageKind.None && sectionBox ? Picture(doc, view, image) : null;
     });
+
+    string _outlinedIn = "";
+    List<ElementId> _outlined = new();
+
+    /// <summary>
+    /// Draws the shown elements with thick red edges in the view of the register, so that they stand out
+    /// in a picture, and puts back the ones shown before. Elements of linked models cannot be marked.
+    /// </summary>
+    void Outline(Document doc, View3D view, List<ElementId> ids)
+    {
+        if (_outlinedIn == doc.Title)
+            foreach (ElementId old in _outlined)
+                if (doc.GetElement(old) is not null) view.SetElementOverrides(old, new OverrideGraphicSettings());
+        var red = new OverrideGraphicSettings();
+        red.SetProjectionLineColor(new Color(220, 0, 0));
+        red.SetProjectionLineWeight(6);
+        foreach (ElementId id in ids) view.SetElementOverrides(id, red);
+        _outlined = ids.ToList();
+        _outlinedIn = doc.Title;
+    }
+
+    /// <summary>A picture of the view as a file image, or null when the program could not make it.</summary>
+    static ViewImage? Picture(Document doc, View3D view, ImageKind kind)
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "clash-mcp-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            ImageFileType type = kind == ImageKind.Png ? ImageFileType.PNG : ImageFileType.JPEGMedium;
+            var options = new ImageExportOptions
+            {
+                // The program adds the name of the view and the extension: the file is found by looking in the folder.
+                FilePath = Path.Combine(dir, "view"),
+                ExportRange = ExportRange.SetOfViews,
+                ImageFileType = type,
+                HLRandWFViewsFileType = type,
+                ShadowViewsFileType = type,
+                ZoomType = ZoomFitType.FitToPage,
+                FitDirection = FitDirectionType.Horizontal,
+                PixelSize = 1200,
+                ImageResolution = ImageResolution.DPI_150,
+            };
+            options.SetViewsAndSheets(new List<ElementId> { view.Id });
+            doc.ExportImage(options);
+            string? file = Directory.GetFiles(dir).FirstOrDefault();
+            return file is null ? null : new ViewImage(kind == ImageKind.Png ? "image/png" : "image/jpeg", File.ReadAllBytes(file));
+        }
+        catch (Exception e) when (e is Autodesk.Revit.Exceptions.ApplicationException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        finally
+        {
+            try { Directory.Delete(dir, true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
 
     static View3D CreateView(Document doc)
     {

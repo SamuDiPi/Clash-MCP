@@ -1,0 +1,316 @@
+using System.IO.Compression;
+using System.Text.Json;
+using ClashMcp.Core;
+using ClashMcp.Server;
+using static ClashMcp.Tests.Make;
+
+namespace ClashMcp.Tests;
+
+/// <summary>What the connector offers beyond plain tool calls: ready-made requests, pictures, history, hints, progress.</summary>
+public class ConnectorTests
+{
+    static JsonElement Send(McpServer server, object message, Action<string>? notify = null) =>
+        JsonDocument.Parse(server.Handle(JsonSerializer.Serialize(message), notify)!).RootElement;
+
+    static McpServer Offline() => new((tool, args, progress) => new ToolAnswer("{}"));
+
+    /// <summary>A server joined to a register through a real pipe.</summary>
+    static (McpServer Server, CancellationTokenSource Stop, Task Host) Joined(ClashService service)
+    {
+        string pipeName = "clash-mcp-test-" + Guid.NewGuid().ToString("N");
+        var stop = new CancellationTokenSource();
+        Task host = Pipe.Host(pipeName, service, stop.Token);
+        return (new McpServer((tool, args, progress) => Pipe.Call(pipeName, tool, args, progress)), stop, host);
+    }
+
+    static List<RawClash> Pipes(params long[] ids) =>
+        ids.Select(id => Raw(El(id, "Pipes"), El(100 + id, "Structural Framing"))).ToList();
+
+    // ---- ready-made requests -------------------------------------------
+
+    [Fact]
+    public void The_ready_made_requests_are_listed_and_filled()
+    {
+        McpServer server = Offline();
+        JsonElement init = Send(server, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { } });
+        Assert.True(init.GetProperty("result").GetProperty("capabilities").TryGetProperty("prompts", out _));
+
+        JsonElement list = Send(server, new { jsonrpc = "2.0", id = 2, method = "prompts/list" }).GetProperty("result").GetProperty("prompts");
+        Assert.Equal(Prompts.All.Count, list.GetArrayLength());
+        Assert.All(list.EnumerateArray(), p =>
+        {
+            Assert.NotEqual("", p.GetProperty("title").GetString());
+            Assert.NotEqual("", p.GetProperty("description").GetString());
+        });
+
+        string Text(string name, object arguments) =>
+            Send(server, new { jsonrpc = "2.0", id = 3, method = "prompts/get", @params = new { name, arguments } })
+                .GetProperty("result").GetProperty("messages")[0].GetProperty("content").GetProperty("text").GetString()!;
+
+        Assert.Contains("da 2026-12-14.", Text("riunione-di-coordinamento", new { dal = "2026-12-14" }));
+        Assert.Contains("da l'ultima sessione di lavoro.", Text("riunione-di-coordinamento", new { }));
+        Assert.Contains("interferenze 4711.", Text("risolvi-un-gruppo", new { gruppo = "4711" }));
+
+        JsonElement missing = Send(server, new { jsonrpc = "2.0", id = 4, method = "prompts/get", @params = new { name = "risolvi-un-gruppo" } });
+        Assert.Equal(-32602, missing.GetProperty("error").GetProperty("code").GetInt32());
+        JsonElement unknown = Send(server, new { jsonrpc = "2.0", id = 5, method = "prompts/get", @params = new { name = "nothing" } });
+        Assert.Equal(-32602, unknown.GetProperty("error").GetProperty("code").GetInt32());
+    }
+
+    [Fact]
+    public void No_request_leaves_a_placeholder_or_tells_the_assistant_to_decide_alone()
+    {
+        foreach (PromptDef prompt in Prompts.All)
+        {
+            var values = prompt.Arguments.Where(a => a.Required).ToDictionary(a => a.Name, a => "x");
+            string text = prompt.Fill(values);
+            Assert.DoesNotContain("${", text);
+            Assert.Contains("Non approvare e non accettare niente da solo", text);
+        }
+    }
+
+    // ---- hints ---------------------------------------------------------
+
+    [Fact]
+    public void Every_tool_says_whether_it_reads_writes_or_destroys()
+    {
+        JsonElement tools = Send(Offline(), new { jsonrpc = "2.0", id = 1, method = "tools/list" }).GetProperty("result").GetProperty("tools");
+        var byName = tools.EnumerateArray().ToDictionary(t => t.GetProperty("name").GetString()!);
+        Assert.All(byName.Values, t =>
+        {
+            Assert.NotEqual("", t.GetProperty("title").GetString());
+            JsonElement hints = t.GetProperty("annotations");
+            Assert.False(hints.GetProperty("readOnlyHint").GetBoolean() && hints.GetProperty("destructiveHint").GetBoolean());
+            Assert.False(hints.GetProperty("openWorldHint").GetBoolean());
+        });
+
+        bool Reads(string name) => byName[name].GetProperty("annotations").GetProperty("readOnlyHint").GetBoolean();
+        bool Destroys(string name) => byName[name].GetProperty("annotations").GetProperty("destructiveHint").GetBoolean();
+        Assert.True(Reads("list_clashes"));
+        Assert.True(Reads("changes_since"));
+        Assert.True(Reads("try_move"));
+        // Whatever asks the person for a decision, or changes the model, is never passed off as reading.
+        foreach (string name in new[] { "apply_move", "request_rule_approval", "request_exclusion_approval", "update_clashes", "propose_rule", "propose_exclusion", "run_test", "delete_test", "export_bcf" })
+            Assert.False(Reads(name), name);
+        Assert.True(Destroys("apply_move"));
+        Assert.True(Destroys("delete_test"));
+        Assert.False(Destroys("run_test"));
+    }
+
+    // ---- progress ------------------------------------------------------
+
+    [Fact]
+    public void Progress_goes_only_to_a_client_that_asked_for_it()
+    {
+        var server = new McpServer((tool, args, progress) =>
+        {
+            progress?.Invoke(1, 4);
+            progress?.Invoke(3, 4);
+            return new ToolAnswer("{}");
+        });
+        var sent = new List<string>();
+        Send(server, new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "run_status", arguments = new { } } }, sent.Add);
+        Assert.Empty(sent);
+
+        Send(server, new { jsonrpc = "2.0", id = 2, method = "tools/call", @params = new { name = "run_status", arguments = new { }, _meta = new { progressToken = "t-9" } } }, sent.Add);
+        Assert.Equal(2, sent.Count);
+        JsonElement last = JsonDocument.Parse(sent[1]).RootElement;
+        Assert.Equal("notifications/progress", last.GetProperty("method").GetString());
+        Assert.False(last.TryGetProperty("id", out _));
+        Assert.Equal("t-9", last.GetProperty("params").GetProperty("progressToken").GetString());
+        Assert.Equal(3, last.GetProperty("params").GetProperty("progress").GetInt32());
+        Assert.Equal(4, last.GetProperty("params").GetProperty("total").GetInt32());
+    }
+
+    [Fact]
+    public async Task A_running_test_tells_how_far_it_is_through_the_pipe()
+    {
+        var (service, source, _) = Service();
+        source.Next = Pipes(1, 2, 3);
+        source.DelayMs = 1500;
+        var (server, stop, host) = Joined(service);
+
+        var sent = new List<string>();
+        JsonElement answer = Send(server, new
+        {
+            jsonrpc = "2.0", id = 1, method = "tools/call",
+            @params = new { name = "run_test", arguments = new { name = "pipes-beams" }, _meta = new { progressToken = 5 } },
+        }, sent.Add);
+
+        Assert.NotEmpty(sent);
+        JsonElement first = JsonDocument.Parse(sent[0]).RootElement.GetProperty("params");
+        Assert.Equal(5, first.GetProperty("progressToken").GetInt32());
+        Assert.Equal(3, first.GetProperty("total").GetInt32());
+        JsonElement result = JsonDocument.Parse(answer.GetProperty("result").GetProperty("content")[0].GetProperty("text").GetString()!).RootElement;
+        Assert.Equal(3, result.GetProperty("found").GetInt32());
+
+        stop.Cancel();
+        await host;
+    }
+
+    // ---- pictures ------------------------------------------------------
+
+    [Fact]
+    public async Task Showing_a_clash_can_bring_back_a_picture()
+    {
+        var (service, source, _) = Service();
+        source.Next = Pipes(1);
+        service.RunTest("pipes-beams", 10);
+        string key = service.Query(new ClashFilter())[0].Key;
+        var (server, stop, host) = Joined(service);
+
+        JsonElement Show(object arguments) =>
+            Send(server, new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "show_clash", arguments } })
+                .GetProperty("result").GetProperty("content");
+
+        // The view cannot give a picture: the answer says so and carries text only.
+        JsonElement none = Show(new { keys = new[] { key }, image = true });
+        Assert.Equal(1, none.GetArrayLength());
+        Assert.Contains("not available", none[0].GetProperty("text").GetString());
+
+        source.Picture = new byte[] { 1, 2, 3, 250 };
+        JsonElement plain = Show(new { keys = new[] { key } });
+        Assert.Equal(1, plain.GetArrayLength());
+        Assert.Equal(ImageKind.None, source.LastImage);
+
+        JsonElement pictured = Show(new { keys = new[] { key }, image = true });
+        Assert.Equal(2, pictured.GetArrayLength());
+        Assert.Equal("image", pictured[1].GetProperty("type").GetString());
+        Assert.Equal("image/jpeg", pictured[1].GetProperty("mimeType").GetString());
+        Assert.Equal(source.Picture, Convert.FromBase64String(pictured[1].GetProperty("data").GetString()!));
+        Assert.Equal(2, JsonDocument.Parse(pictured[0].GetProperty("text").GetString()!).RootElement.GetProperty("elementsShown").GetInt32());
+
+        source.Picture = new byte[800_000];
+        JsonElement huge = Show(new { keys = new[] { key }, image = true });
+        Assert.Equal(1, huge.GetArrayLength());
+        Assert.Contains("too large", huge[0].GetProperty("text").GetString());
+
+        stop.Cancel();
+        await host;
+    }
+
+    [Fact]
+    public void A_BCF_file_can_carry_a_picture_for_each_issue()
+    {
+        var (service, source, _) = Service();
+        source.Next = Pipes(1, 2);
+        service.RunTest("pipes-beams", 10);
+        source.Picture = new byte[] { 9, 8, 7 };
+
+        (string path, int topics, int snapshots) = service.ExportBcf("with-pictures", new ClashFilter(), perGroup: false, snapshots: true);
+        Assert.Equal(2, topics);
+        Assert.Equal(2, snapshots);
+        Assert.Equal(ImageKind.Png, source.LastImage);
+        using (ZipArchive zip = ZipFile.OpenRead(path))
+        {
+            List<ZipArchiveEntry> pictures = zip.Entries.Where(e => e.FullName.EndsWith("/snapshot.png")).ToList();
+            Assert.Equal(2, pictures.Count);
+            using var copy = new MemoryStream();
+            using (Stream s = pictures[0].Open()) s.CopyTo(copy);
+            Assert.Equal(source.Picture, copy.ToArray());
+            ZipArchiveEntry markup = zip.Entries.First(e => e.FullName.EndsWith("/markup.bcf"));
+            using var reader = new StreamReader(markup.Open());
+            Assert.Contains("<Snapshot>snapshot.png</Snapshot>", reader.ReadToEnd());
+        }
+
+        // Without asking, the view of the model is not touched and the file has no pictures.
+        int shows = source.Shows;
+        (string plain, _, int none) = service.ExportBcf("plain", new ClashFilter(), perGroup: false);
+        Assert.Equal(0, none);
+        Assert.Equal(shows, source.Shows);
+        using (ZipArchive zip = ZipFile.OpenRead(plain))
+            Assert.DoesNotContain(zip.Entries, e => e.FullName.EndsWith("snapshot.png"));
+
+        source.Next = Pipes(Enumerable.Range(1, ClashService.MaxSnapshots + 1).Select(i => (long)i).ToArray());
+        service.RunTest("pipes-beams", 10);
+        Assert.Throws<ArgumentException>(() => service.ExportBcf("too-many", new ClashFilter(), perGroup: false, snapshots: true));
+    }
+
+    // ---- history -------------------------------------------------------
+
+    [Fact]
+    public void The_register_tells_what_changed_from_a_date_on()
+    {
+        var (service, source, approver) = Service();
+        var day0 = new DateTime(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc);
+        DateTime now = day0;
+        service.Clock = () => now;
+
+        source.Next = Pipes(1, 2, 3);
+        service.RunTest("pipes-beams", 10);
+
+        now = day0.AddDays(7);
+        source.Next = Pipes(2, 3, 4);
+        service.RunTest("pipes-beams", 10);
+
+        ChangeReport week = service.ChangesSince(day0.AddDays(6), null);
+        Assert.Equal(1, week.New);
+        Assert.Equal(1, week.Resolved);
+        Assert.Equal(0, week.Reopened);
+        Assert.Equal(3, week.OpenThen);
+        Assert.Equal(3, week.OpenNow);
+        Assert.Equal(1, week.Runs);
+        CategoryChange row = Assert.Single(week.ByCategories);
+        Assert.Equal("Pipes / Structural Framing", row.Categories);
+        Assert.Equal((1, 1, 3), (row.New, row.Resolved, row.OpenNow));
+        Assert.Single(week.NewKeys);
+
+        now = day0.AddDays(8);
+        source.Next = Pipes(1, 2, 3, 4);
+        service.RunTest("pipes-beams", 10);
+        string accepted = service.Query(new ClashFilter()).First(c => c.A.Id == 2).Key;
+        service.UpdateClashes(new[] { accepted }, ClashStatus.Approved, null, null);
+
+        ChangeReport later = service.ChangesSince(day0.AddDays(7.5), null);
+        Assert.Equal((0, 0, 1, 1), (later.New, later.Resolved, later.Reopened, later.Accepted));
+        Assert.Equal(3, later.OpenThen);
+        Assert.Equal(3, later.OpenNow); // four found, one accepted
+
+        // From the beginning everything is new, and nothing was open before.
+        ChangeReport all = service.ChangesSince(day0.AddDays(-1), null);
+        Assert.Equal(4, all.New);
+        Assert.Equal(0, all.OpenThen);
+        Assert.Equal(0, service.ChangesSince(day0.AddDays(-1), "another test").New);
+
+        List<RunRecord> runs = service.ListRuns(null, 2);
+        Assert.Equal(2, runs.Count);
+        Assert.Equal(now, runs[0].At);
+        Assert.Equal(4, runs[0].Open);
+        Assert.Equal(1, runs[0].Reopened);
+    }
+
+    [Fact]
+    public async Task What_changed_is_asked_with_a_plain_date()
+    {
+        var (service, source, _) = Service();
+        source.Next = Pipes(1, 2);
+        service.RunTest("pipes-beams", 10);
+        var (server, stop, host) = Joined(service);
+
+        JsonElement Call(object arguments) =>
+            Send(server, new { jsonrpc = "2.0", id = 1, method = "tools/call", @params = new { name = "changes_since", arguments } }).GetProperty("result");
+
+        JsonElement report = JsonDocument.Parse(Call(new { since = "2020-01-31" }).GetProperty("content")[0].GetProperty("text").GetString()!).RootElement;
+        Assert.Equal(2, report.GetProperty("new").GetInt32());
+        Assert.Equal(2, JsonDocument.Parse(Call(new { }).GetProperty("content")[0].GetProperty("text").GetString()!).RootElement.GetProperty("new").GetInt32());
+        Assert.True(Call(new { since = "last Monday" }).GetProperty("isError").GetBoolean());
+
+        stop.Cancel();
+        await host;
+    }
+
+    // ---- bundle --------------------------------------------------------
+
+    [Fact]
+    public void The_bundle_manifest_matches_what_the_server_serves()
+    {
+        JsonElement manifest = JsonDocument.Parse(Manifest.Build().ToJsonString()).RootElement;
+        foreach (string field in new[] { "manifest_version", "name", "version", "description", "author", "server" })
+            Assert.True(manifest.TryGetProperty(field, out _), field);
+        Assert.Equal(typeof(McpServer).Assembly.GetName().Version!.ToString(3), manifest.GetProperty("version").GetString());
+        Assert.Equal("binary", manifest.GetProperty("server").GetProperty("type").GetString());
+        Assert.EndsWith(manifest.GetProperty("server").GetProperty("entry_point").GetString()!,
+            manifest.GetProperty("server").GetProperty("mcp_config").GetProperty("command").GetString());
+        Assert.Equal(Tools.All.Select(t => t.Name), manifest.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("name").GetString()));
+    }
+}

@@ -3,7 +3,24 @@ using System.Text.Json.Nodes;
 
 namespace ClashMcp.Core;
 
-public sealed record ToolDef(string Name, string Description, JsonObject Schema, Func<ClashService, JsonElement, object?> Run);
+public sealed record ToolDef(string Name, string Description, JsonObject Schema, Func<ClashService, JsonElement, object?> Run)
+{
+    /// <summary>Short name for the person who sees the tool in the assistant's interface.</summary>
+    public string Title { get; init; } = "";
+    public ToolKind Kind { get; init; } = ToolKind.Write;
+    /// <summary>For tools that can tell how far they are: called instead of Run, with (done, total) or null.</summary>
+    public Func<ClashService, JsonElement, Action<int, int>?, object?>? Tracked { get; init; }
+}
+
+/// <summary>
+/// What a tool does to the register and the model, so that an assistant's interface can let
+/// reading go and ask before the rest. Read: changes nothing. Write: adds or updates.
+/// Destructive: deletes something or changes the model.
+/// </summary>
+public enum ToolKind { Read, Write, Destructive }
+
+/// <summary>A tool result that comes with a picture.</summary>
+public sealed record Pictured(object? Value, ViewImage Image);
 
 /// <summary>
 /// The tools an assistant can call. The MCP server publishes this list and forwards each call
@@ -11,13 +28,53 @@ public sealed record ToolDef(string Name, string Description, JsonObject Schema,
 /// </summary>
 public static class Tools
 {
-    public static readonly IReadOnlyList<ToolDef> All = Build();
-
-    public static object? Call(ClashService service, string name, JsonElement args)
+    public static object? Call(ClashService service, string name, JsonElement args, Action<int, int>? progress = null)
     {
         ToolDef tool = All.FirstOrDefault(t => t.Name == name) ?? throw new KeyNotFoundException($"Unknown tool '{name}'.");
-        return tool.Run(service, args);
+        return tool.Tracked is not null ? tool.Tracked(service, args, progress) : tool.Run(service, args);
     }
+
+    /// <summary>Title and kind of every tool, in one place so that none is forgotten.</summary>
+    static readonly Dictionary<string, (string Title, ToolKind Kind)> Meta = new()
+    {
+        ["model_info"] = ("Stato del modello", ToolKind.Read),
+        ["list_tests"] = ("Elenco dei test", ToolKind.Read),
+        ["save_test"] = ("Salva un test", ToolKind.Write),
+        ["delete_test"] = ("Elimina un test", ToolKind.Destructive),
+        ["run_test"] = ("Lancia un test", ToolKind.Write),
+        ["cancel_run"] = ("Ferma il test in corso", ToolKind.Write),
+        ["run_status"] = ("Avanzamento del test", ToolKind.Read),
+        ["list_runs"] = ("Storico dei lanci", ToolKind.Read),
+        ["changes_since"] = ("Cosa è cambiato", ToolKind.Read),
+        ["list_groups"] = ("Interferenze per gruppi", ToolKind.Read),
+        ["list_clashes"] = ("Elenco delle interferenze", ToolKind.Read),
+        ["get_clash"] = ("Dettaglio di un'interferenza", ToolKind.Read),
+        ["get_element"] = ("Dati di un elemento", ToolKind.Read),
+        ["show_clash"] = ("Mostra nel modello", ToolKind.Write),
+        ["update_clashes"] = ("Nota, responsabile o accettazione", ToolKind.Write),
+        ["list_rules"] = ("Elenco delle regole", ToolKind.Read),
+        ["propose_rule"] = ("Proponi una regola", ToolKind.Write),
+        ["preview_rule"] = ("Anteprima di una regola", ToolKind.Read),
+        ["request_rule_approval"] = ("Chiedi l'approvazione di una regola", ToolKind.Write),
+        ["withdraw_rule"] = ("Ritira una regola proposta", ToolKind.Destructive),
+        ["try_move"] = ("Prova uno spostamento", ToolKind.Read),
+        ["apply_move"] = ("Sposta un elemento", ToolKind.Destructive),
+        ["list_geometry_parts"] = ("Parti della geometria", ToolKind.Read),
+        ["list_exclusions"] = ("Elenco delle esclusioni", ToolKind.Read),
+        ["propose_exclusion"] = ("Proponi un'esclusione", ToolKind.Write),
+        ["request_exclusion_approval"] = ("Chiedi l'approvazione di un'esclusione", ToolKind.Write),
+        ["withdraw_exclusion"] = ("Ritira un'esclusione proposta", ToolKind.Destructive),
+        ["export_bcf"] = ("Esporta in BCF", ToolKind.Write),
+        ["export_csv"] = ("Esporta in tabella", ToolKind.Write),
+    };
+
+    static ToolDef Describe(ToolDef tool) =>
+        Meta.TryGetValue(tool.Name, out (string Title, ToolKind Kind) meta)
+            ? tool with { Title = meta.Title, Kind = meta.Kind }
+            : throw new InvalidOperationException($"Tool '{tool.Name}' has no title and kind.");
+
+    // Declared after Meta: static fields are filled in the order they are written.
+    public static readonly IReadOnlyList<ToolDef> All = Build().Select(Describe).ToList();
 
     static List<ToolDef> Build()
     {
@@ -87,7 +144,10 @@ public static class Tools
                     ("waitSeconds", Num("How long to wait for the result. Default 40.")),
                     ("onlyChanged", Bool("Check again only the elements changed since the last full run of this test in this session. Much faster after a small edit; the answer has partial=true when it was possible, otherwise everything is checked."))),
                     "name"),
-                (s, a) => s.RunTest(a.Str("name") ?? "", a.Number("waitSeconds") ?? 40, a.Flag("onlyChanged") ?? false)),
+                (s, a) => s.RunTest(a.Str("name") ?? "", a.Number("waitSeconds") ?? 40, a.Flag("onlyChanged") ?? false))
+            {
+                Tracked = (s, a, progress) => s.RunTest(a.Str("name") ?? "", a.Number("waitSeconds") ?? 40, a.Flag("onlyChanged") ?? false, progress),
+            },
 
             new("cancel_run", "Stops the test that is running. The register stays as it was before the run.",
                 Schema(new JsonObject()),
@@ -95,7 +155,22 @@ public static class Tools
 
             new("run_status", "Progress or result of the test started with run_test.",
                 Schema(Props(("waitSeconds", Num("How long to wait for the result. Default 40.")))),
-                (s, a) => s.RunStatus(a.Number("waitSeconds") ?? 40)),
+                (s, a) => s.RunStatus(a.Number("waitSeconds") ?? 40))
+            {
+                Tracked = (s, a, progress) => s.RunStatus(a.Number("waitSeconds") ?? 40, progress),
+            },
+
+            new("list_runs",
+                "The runs recorded for the model, latest first: when, how many clashes found, new, reopened, resolved, and how many stayed open. Use it to show how the model is going over time.",
+                Schema(Props(("test", Str("Only the runs of this test.")), ("limit", Num("How many, default 20.")))),
+                (s, a) => s.ListRuns(a.Str("test"), (int)(a.Number("limit") ?? 20))),
+
+            new("changes_since",
+                "What changed in the register from a date on: clashes that appeared, were resolved, came back after being resolved, were accepted, with totals per pair of categories and the open count then and now. Use it for 'what changed since Monday' and to prepare a coordination meeting. The register only knows what the runs saw: run the tests first if the model was edited since.",
+                Schema(Props(
+                    ("since", Str("Start of the period, as a date or date and time like 2026-12-14 or 2026-12-14T09:00 (local time). Omit for the last session: one day before the latest run.")),
+                    ("test", Str("Only this test.")))),
+                (s, a) => s.ChangesSince(ParseDate(a.Str("since")), a.Str("test"))),
 
             new("list_groups",
                 "Clashes grouped, most severe first. Use it before list_clashes: a thousand clashes are usually a few dozen problems. by=element puts each clash under the element that clashes the most (one pipe through forty joists is one group).",
@@ -122,12 +197,20 @@ public static class Tools
                 (s, a) => s.GetElement(new ElementRef(a.Str("document") ?? "", (long)(a.Number("id") ?? 0)))),
 
             new("show_clash",
-                "Selects the elements of the given clashes, or of a whole group, and frames them in a 3D view of the modelling program so the user can look at them.",
+                "Selects the elements of the given clashes, or of a whole group, and frames them in a 3D view of the modelling program so the user can look at them. With image=true the answer also carries a picture of that view, with the clashing elements outlined in red: look at it before judging a clash you are not sure about, and when the user asks to see it in the conversation.",
                 Schema(Props(
                     ("keys", StrList("Keys of the clashes to show.")),
                     ("group", Str("Or: a group key, to show all its open clashes.")),
-                    ("sectionBox", Bool("Cut the view around the elements. Default true.")))),
-                (s, a) => new { elementsShown = s.Show(a.List("keys"), a.Str("group"), a.Flag("sectionBox") ?? true) }),
+                    ("sectionBox", Bool("Cut the view around the elements. Default true. A picture is taken only of a cut view.")),
+                    ("image", Bool("Also return a picture of the view. Default false.")))),
+                (s, a) =>
+                {
+                    bool wanted = a.Flag("image") ?? false;
+                    (int shown, ViewImage? picture) = s.Show(a.List("keys"), a.Str("group"), a.Flag("sectionBox") ?? true, wanted);
+                    if (picture is null) return new { elementsShown = shown, image = wanted ? "not available" : null };
+                    if (picture.Data.Length > MaxImageBytes) return new { elementsShown = shown, image = "too large to send" };
+                    return new Pictured(new { elementsShown = shown }, picture);
+                }),
 
             new("update_clashes",
                 "Sets note or assignee on clashes, or changes their state. Setting status=Approved (the clash is accepted as it is) opens a confirmation for the user in the modelling program and applies only if they agree; status=Active reopens an accepted clash.",
@@ -254,11 +337,13 @@ public static class Tools
                 "Exports the filtered clashes as a BCF 2.1 file to send to other designers. The file goes in the clash-export folder next to the register.",
                 Schema(With(filter,
                     ("fileName", Str("File name without folder.")),
-                    ("perGroup", Bool("One issue per group instead of one per clash. Default true."))), "fileName"),
+                    ("perGroup", Bool("One issue per group instead of one per clash. Default true.")),
+                    ("snapshots", Bool($"Put a picture of the model in each issue. The view of the modelling program moves once per issue, so it is slow and limited to {ClashService.MaxSnapshots} issues. Default false."))), "fileName"),
                 (s, a) =>
                 {
-                    (string path, int topics) = s.ExportBcf(a.Str("fileName") ?? "", Filter(a), a.Flag("perGroup") ?? true);
-                    return new { path, topics };
+                    bool wanted = a.Flag("snapshots") ?? false;
+                    (string path, int topics, int snapshots) = s.ExportBcf(a.Str("fileName") ?? "", Filter(a), a.Flag("perGroup") ?? true, wanted);
+                    return new { path, topics, snapshots = wanted ? snapshots : (int?)null };
                 }),
 
             new("export_csv", "Exports the filtered clashes as a table (CSV, semicolon separated) in the clash-export folder next to the register.",
@@ -312,6 +397,18 @@ public static class Tools
         Level = a.Str("level"),
         Rule = a.Str("rule"),
     };
+
+    /// <summary>A picture goes to the assistant inside the answer: past this size it would not fit.</summary>
+    const int MaxImageBytes = 700_000;
+
+    static DateTime? ParseDate(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        return DateTime.TryParse(text, System.Globalization.CultureInfo.InvariantCulture,
+                   System.Globalization.DateTimeStyles.AssumeLocal | System.Globalization.DateTimeStyles.AdjustToUniversal, out DateTime when)
+            ? when
+            : throw new ArgumentException($"'{text}' is not a date: write it like 2026-12-14 or 2026-12-14T09:00.");
+    }
 
     static T ParseEnum<T>(string text) where T : struct, Enum =>
         Enum.TryParse(text, ignoreCase: true, out T value) && Enum.IsDefined(value)

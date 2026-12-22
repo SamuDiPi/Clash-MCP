@@ -9,8 +9,14 @@ namespace ClashMcp.Core;
 /// <summary>Writes clashes as a BCF 2.1 archive, the open format for exchanging model issues.</summary>
 public static class BcfWriter
 {
-    /// <summary>Returns the number of topics written: one per group, or one per clash.</summary>
-    public static int Write(string path, IReadOnlyList<Clash> clashes, bool perGroup, string author, DateTime now)
+    /// <summary>The issues an export is made of: one per group, or one per clash.</summary>
+    public static List<List<Clash>> Topics(IReadOnlyList<Clash> clashes, bool perGroup) => perGroup
+        ? clashes.GroupBy(c => c.Test + "\n" + c.Group).Select(g => g.ToList()).ToList()
+        : clashes.Select(c => new List<Clash> { c }).ToList();
+
+    /// <param name="pictures">PNG snapshot of an issue, by its position in the list.</param>
+    public static void Write(string path, List<List<Clash>> topics, bool perGroup, string author, DateTime now,
+        IReadOnlyDictionary<int, byte[]>? pictures = null)
     {
         if (File.Exists(path)) File.Delete(path);
         using ZipArchive zip = ZipFile.Open(path, ZipArchiveMode.Create);
@@ -18,13 +24,11 @@ public static class BcfWriter
         var version = new XElement("Version", new XAttribute("VersionId", "2.1"), new XElement("DetailedVersion", "2.1"));
         Add(zip, "bcf.version", version);
 
-        List<List<Clash>> topics = perGroup
-            ? clashes.GroupBy(c => c.Test + "\n" + c.Group).Select(g => g.ToList()).ToList()
-            : clashes.Select(c => new List<Clash> { c }).ToList();
-
-        foreach (List<Clash> topic in topics)
+        for (int index = 0; index < topics.Count; index++)
         {
+            List<Clash> topic = topics[index];
             Clash first = topic[0];
+            byte[]? picture = pictures is not null && pictures.TryGetValue(index, out byte[]? png) ? png : null;
             // The same clash or group always gets the same topic id, so a later export updates it.
             string topicId = StableGuid("topic\n" + (perGroup ? first.Test + "\n" + first.Group : first.Key));
             string viewId = StableGuid("view\n" + topicId);
@@ -53,8 +57,14 @@ public static class BcfWriter
             if (assignee is not null) topicXml.Add(new XElement("AssignedTo", assignee));
             topicXml.Add(new XElement("Description", description.ToString().TrimEnd()));
 
-            Add(zip, topicId + "/markup.bcf", new XElement("Markup", topicXml,
-                new XElement("Viewpoints", new XAttribute("Guid", viewId), new XElement("Viewpoint", "viewpoint.bcfv"))));
+            var viewpoints = new XElement("Viewpoints", new XAttribute("Guid", viewId), new XElement("Viewpoint", "viewpoint.bcfv"));
+            if (picture is not null)
+            {
+                viewpoints.Add(new XElement("Snapshot", "snapshot.png"));
+                using Stream stream = zip.CreateEntry(topicId + "/snapshot.png").Open();
+                stream.Write(picture, 0, picture.Length);
+            }
+            Add(zip, topicId + "/markup.bcf", new XElement("Markup", topicXml, viewpoints));
 
             var selection = new XElement("Selection");
             foreach (ElementInfo e in topic.SelectMany(c => new[] { c.A, c.B }).GroupBy(e => e.Ref()).Select(g => g.First()))
@@ -75,7 +85,6 @@ public static class BcfWriter
                     Vector("CameraUpVector", -0.408, 0.408, 0.816),
                     new XElement("FieldOfView", "60"))));
         }
-        return topics.Count;
     }
 
     static ElementInfo Anchor(Clash c) => (c.A.Document.Length == 0 ? c.A.Id.ToString() : c.A.Document + ":" + c.A.Id) == c.Group ? c.A : c.B;

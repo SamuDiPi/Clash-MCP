@@ -32,7 +32,7 @@ public class ServerTests
         string pipeName = "clash-mcp-test-" + Guid.NewGuid().ToString("N");
         using var stop = new CancellationTokenSource();
         Task host = Pipe.Host(pipeName, service, stop.Token);
-        var server = new McpServer((tool, args) => Pipe.Call(pipeName, tool, args));
+        var server = new McpServer((tool, args, progress) => Pipe.Call(pipeName, tool, args, progress));
 
         JsonElement init = Send(server, new { jsonrpc = "2.0", id = 1, method = "initialize", @params = new { protocolVersion = "2025-03-26" } });
         Assert.Equal("2025-03-26", init.GetProperty("result").GetProperty("protocolVersion").GetString());
@@ -91,7 +91,7 @@ public class ServerTests
     [Fact]
     public void Without_the_add_in_a_call_explains_what_is_missing()
     {
-        var server = new McpServer((tool, args) => Pipe.Call("clash-mcp-nobody-" + Guid.NewGuid().ToString("N"), tool, args, connectTimeoutMs: 200));
+        var server = new McpServer((tool, args, progress) => Pipe.Call("clash-mcp-nobody-" + Guid.NewGuid().ToString("N"), tool, args, progress, connectTimeoutMs: 200));
         var answer = Tool(server, "model_info", new { });
         Assert.True(answer.IsError);
         Assert.Contains("not reachable", answer.Text);
@@ -100,7 +100,7 @@ public class ServerTests
     [Fact]
     public void Broken_input_gets_a_protocol_error_and_not_a_crash()
     {
-        var server = new McpServer((tool, args) => "{}");
+        var server = new McpServer((tool, args, progress) => new ToolAnswer("{}"));
         Assert.Contains("-32700", server.Handle("{not json"));
         Assert.Contains("-32601", server.Handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"resources/list\"}"));
         Assert.Equal("{}", JsonDocument.Parse(server.Handle("{\"jsonrpc\":\"2.0\",\"id\":\"x\",\"method\":\"ping\"}")!).RootElement.GetProperty("result").GetRawText());

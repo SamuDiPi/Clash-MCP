@@ -1,0 +1,113 @@
+namespace ClashMcp.Core;
+
+public sealed record PromptArgument(string Name, string Description, bool Required = false);
+
+/// <summary>
+/// A ready-made request the person picks from a menu of the assistant instead of writing it.
+/// In the text, ${arguments.name} stands for the value of an argument.
+/// </summary>
+public sealed record PromptDef(string Name, string Title, string Description, string Text, params PromptArgument[] Arguments)
+{
+    /// <summary>The text with the given values in place; an argument left out becomes the fallback written for it.</summary>
+    public string Fill(IReadOnlyDictionary<string, string> values)
+    {
+        string text = Text;
+        foreach (PromptArgument argument in Arguments)
+        {
+            values.TryGetValue(argument.Name, out string? value);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                if (argument.Required) throw new ArgumentException($"The prompt '{Name}' needs '{argument.Name}'.");
+                value = Prompts.Fallback.GetValueOrDefault(Name + "." + argument.Name, "");
+            }
+            text = text.Replace("${arguments." + argument.Name + "}", value.Trim());
+        }
+        return text;
+    }
+}
+
+/// <summary>
+/// The ready-made requests. They are written for people who do not know what the tools are
+/// called: each one says what to do, in which order, and where to stop and ask.
+/// </summary>
+public static class Prompts
+{
+    /// <summary>What an optional argument becomes when the person leaves it empty.</summary>
+    public static readonly IReadOnlyDictionary<string, string> Fallback = new Dictionary<string, string>
+    {
+        ["riunione-di-coordinamento.dal"] = "l'ultima sessione di lavoro",
+        ["togli-i-falsi-clash.categorie"] = "le categorie dove di solito si trovano: rivelatori e dispositivi antincendio, apparecchi di illuminazione, dispositivi elettrici, attrezzature",
+    };
+
+    const string Ground =
+        " Lavora sul modello aperto nel programma di modellazione attraverso gli strumenti del registro delle interferenze." +
+        " Rispondi in italiano, con parole semplici, senza nomi di strumenti." +
+        " Non approvare e non accettare niente da solo: regole, esclusioni, accettazioni e spostamenti li conferma la persona nella finestra del programma.";
+
+    public static readonly IReadOnlyList<PromptDef> All = new List<PromptDef>
+    {
+        new("primo-controllo", "Primo controllo di un modello",
+            "Guarda il modello aperto, propone i test di interferenza adatti e li lancia dopo il tuo sì.",
+            "Fai il primo controllo delle interferenze di questo modello." + Ground +
+            " 1) Leggi lo stato del modello: livelli, modelli collegati, categorie presenti e test già salvati." +
+            " 2) Proponimi un elenco breve di test stretti, una coppia di discipline per volta (per esempio tubazioni contro struttura, canali contro struttura, passerelle contro tubazioni), solo con categorie che nel modello esistono davvero. Se il modello è grande, dividi per livello." +
+            " 3) Fermati e chiedimi quali salvare. Non salvare e non lanciare niente prima della mia risposta." +
+            " 4) Dopo il mio sì, salva e lancia i test uno alla volta e alla fine dammi un riepilogo: quante interferenze, in quanti gruppi, quali sono i gruppi più pesanti." +
+            " Per un test di spazio libero chiedimi tu la profondità: non proporne una."),
+
+        new("controllo-settimanale", "Controllo settimanale",
+            "Rilancia tutti i test salvati e dice cosa è cambiato dall'ultima volta.",
+            "Fai il controllo periodico delle interferenze." + Ground +
+            " 1) Leggi lo stato del modello e l'elenco dei test salvati. Se non ce ne sono, dimmelo e fermati." +
+            " 2) Lancia tutti i test, uno alla volta, aspettando che ognuno finisca." +
+            " 3) Dimmi cosa è cambiato in questa sessione rispetto a prima: interferenze nuove, risolte e ricomparse, divise per coppia di categorie, e quante ne restano aperte." +
+            " 4) Elenca i cinque gruppi più gravi tra quelli nuovi o ricomparsi, con l'elemento che li causa e il livello." +
+            " 5) Dimmi quante interferenze restano senza classificazione e se vedi cause comuni che meritano una regola. Non proporla ancora: prima chiedimelo."),
+
+        new("togli-i-falsi-clash", "Togli le interferenze non reali",
+            "Cerca la geometria che non è un oggetto (raggi di copertura, coni di luce, zone di rispetto) e propone di escluderla.",
+            "Cerca le interferenze che non sono reali perché nascono da geometria che non è un oggetto fisico." + Ground +
+            " Categorie da guardare: ${arguments.categorie}." +
+            " 1) Leggi lo stato del modello e scegli tra quelle categorie le sole presenti." +
+            " 2) Per ognuna guarda le parti della geometria: il corpo, i solidi di ogni sottocategoria e quelli accesi e spenti da un parametro sì/no. Segnala le parti molto più grandi del corpo dell'elemento e quelle con nomi che fanno pensare a copertura, raggio, ingombro, rispetto, manutenzione, luce." +
+            " 3) Per ogni parte sospetta dimmi cosa pensi che sia, perché non è un oggetto e quante interferenze aperte ci cadono sopra. Se non sei sicuro, mostrami un'immagine di un caso." +
+            " 4) Chiedimi quali escludere. Solo dopo la mia risposta proponi le esclusioni con la motivazione e chiedine l'approvazione." +
+            " 5) Dopo ogni approvazione rilancia i test coinvolti e dimmi quante interferenze sono sparite." +
+            " Non proporre di escludere geometria fisica ma poco importante: per quella servono le regole.",
+            new PromptArgument("categorie", "Categorie da guardare, separate da virgola. Vuoto: rivelatori, illuminazione, dispositivi elettrici, attrezzature.")),
+
+        new("classifica-le-interferenze", "Classifica le interferenze",
+            "Cerca cause comuni tra le interferenze non classificate e propone regole con la motivazione.",
+            "Aiutami a classificare le interferenze che nessuna regola copre ancora." + Ground +
+            " 1) Leggi le regole già approvate, per non ripeterle." +
+            " 2) Guarda le interferenze non classificate per gruppi, poi per coppia di categorie e per sistema, e cerca cause comuni: stesso tipo di elemento, stessa dimensione, stesso livello, stessa parte coinvolta." +
+            " 3) Per ogni causa comune proponimi a parole una regola: quali interferenze prende, quale gravità dà e la ragione tecnica. Dimmi anche quante ne toccherebbe." +
+            " 4) Fermati e chiedimi quali regole registrare. Solo dopo registrale come proposte e chiedine l'approvazione, una alla volta." +
+            " Non proporre come trascurabile ciò che attraversa una struttura o un elemento con resistenza al fuoco. Se un dato manca, dillo invece di supporlo."),
+
+        new("riunione-di-coordinamento", "Prepara la riunione di coordinamento",
+            "Riepilogo per la riunione: cosa è cambiato, cosa resta aperto per gravità e per responsabile, file da mandare.",
+            "Prepara il materiale per la riunione di coordinamento." + Ground +
+            " Periodo da considerare: da ${arguments.dal}." +
+            " 1) Leggi lo stato del modello. Se l'ultimo lancio di un test è vecchio rispetto al periodo, avvisami: il registro sa solo quello che i lanci hanno visto." +
+            " 2) Dimmi cosa è cambiato nel periodo: nuove, risolte, ricomparse, accettate, per coppia di categorie, e il numero di aperte all'inizio e adesso." +
+            " 3) Elenca i gruppi aperti di gravità critica e maggiore, con elemento, livello, responsabile e nota. Segnala quelli senza responsabile." +
+            " 4) Scrivi un riepilogo di una pagina, pronto da incollare in un verbale: prima i numeri, poi i punti da decidere in riunione, uno per riga." +
+            " 5) Chiedimi se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro.",
+            new PromptArgument("dal", "Data di inizio del periodo, per esempio 2026-12-14. Vuoto: l'ultima sessione di lavoro.")),
+
+        new("risolvi-un-gruppo", "Proponi una soluzione per un gruppo",
+            "Guarda un gruppo di interferenze, lo mostra e prova uno spostamento senza toccare il modello.",
+            "Aiutami a risolvere il gruppo di interferenze ${arguments.gruppo}." + Ground +
+            " 1) Leggi le interferenze aperte del gruppo e i dati dell'elemento che le causa." +
+            " 2) Mostrale nel modello e guarda l'immagine." +
+            " 3) Dimmi quale dei due lati conviene spostare e perché. Di solito si sposta l'impianto più piccolo e non la struttura." +
+            " 4) Prova due o tre spostamenti brevi, senza modificare il modello, e dimmi per ognuno quante interferenze toglie e se ne crea di nuove." +
+            " 5) Proponimi il migliore e fermati: lo spostamento vero si fa solo se te lo chiedo, e lo confermo io nel programma." +
+            " Se nessuno spostamento semplice funziona, dillo e spiega cosa andrebbe ridisegnato.",
+            new PromptArgument("gruppo", "Chiave del gruppo, come compare nell'elenco dei gruppi.", Required: true)),
+    };
+
+    public static PromptDef Find(string name) =>
+        All.FirstOrDefault(p => p.Name == name) ?? throw new KeyNotFoundException($"Unknown prompt '{name}'.");
+}

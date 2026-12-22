@@ -8,6 +8,10 @@ sealed class FakeSource : IModelSource
     public readonly string Dir = Path.Combine(Path.GetTempPath(), "clash-mcp-tests", Guid.NewGuid().ToString("N"));
     public List<RawClash> Next = new();
     public List<ElementRef> Shown = new();
+    public int Shows;
+    /// <summary>The picture a view gives when one is asked for; null when it cannot be taken.</summary>
+    public byte[]? Picture;
+    public ImageKind LastImage;
     public List<string> Warnings = new();
     public List<GeometryPart> Parts = new();
     /// <summary>When set, a search asked with OnlyChanged checks only these elements.</summary>
@@ -67,7 +71,14 @@ sealed class FakeSource : IModelSource
     public ElementInfo? GetElement(ElementRef element) =>
         Next.SelectMany(c => new[] { c.A, c.B }).FirstOrDefault(e => e.Id == element.Id && e.Document == element.Document);
 
-    public void Show(IReadOnlyList<ElementRef> elements, bool sectionBox) => Shown = elements.ToList();
+    public ViewImage? Show(IReadOnlyList<ElementRef> elements, bool sectionBox, ImageKind image = ImageKind.None)
+    {
+        Shown = elements.ToList();
+        Shows++;
+        LastImage = image;
+        if (image == ImageKind.None || Picture is null) return null;
+        return new ViewImage(image == ImageKind.Png ? "image/png" : "image/jpeg", Picture);
+    }
 }
 
 sealed class FakeApprover : IApprover

@@ -8,11 +8,12 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 - **Stato che resta**: ogni interferenza ha una chiave stabile. Al lancio successivo risulta nuova, attiva, risolta o accettata, e conserva nota e responsabile.
 - **Gruppi**: un tubo che attraversa quaranta travetti è un problema, non quaranta righe.
 - **Regole con motivazione**: l'assistente propone una regola di classificazione e ne spiega il motivo. La regola vale solo dopo l'approvazione di una persona, e da lì la applica il motore, senza IA.
-- **Scambio**: esportazione in BCF 2.1 e in tabella CSV.
+- **Storico**: ogni lancio viene registrato, e si può chiedere cosa è cambiato da una data.
+- **Scambio**: esportazione in BCF 2.1, anche con un'immagine per ogni segnalazione, e in tabella CSV.
 
 ## Stato
 
-Versione 0.1, in sviluppo.
+Versione 0.2, in sviluppo.
 
 | Parte | Stato |
 |---|---|
@@ -43,6 +44,29 @@ Al primo avvio Revit chiede se caricare il componente, e nella scheda dei compon
 
 Chi preferisce la riga di comando può usare `dotnet build src/ClashMcp.Revit -p:Deploy=true` per il solo componente.
 
+### In alternativa: come estensione di Claude Desktop
+
+`Installa-estensione.cmd` fa le stesse cose, ma non tocca la configurazione di Claude Desktop: crea accanto a sé il file `Clash-MCP.mcpb`. Con un doppio clic su quel file Claude Desktop chiede se installarlo, e poi lo elenca tra le estensioni, dove si può spegnere e togliere.
+
+Va usato uno solo dei due modi. Se `Installa.cmd` era già stato eseguito, prima va tolta la voce `clash` dalla configurazione, altrimenti il server compare due volte.
+
+Il pacchetto è stato creato e aperto come archivio, e il programma al suo interno risponde. Non è mai stato installato in Claude Desktop, e il manifesto non è stato controllato con lo strumento ufficiale del formato.
+
+## Comandi pronti
+
+Il server pubblica alcune richieste già scritte. In Claude Desktop compaiono nel menu del segno più, sotto il nome del server, e servono a chi non sa cosa chiedere.
+
+| Comando | Cosa fa |
+|---|---|
+| Primo controllo di un modello | Guarda il modello, propone i test adatti e li lancia dopo il sì |
+| Controllo settimanale | Rilancia tutti i test e dice cosa è cambiato |
+| Togli le interferenze non reali | Cerca raggi di copertura, coni di luce e zone di rispetto, e propone di escluderli |
+| Classifica le interferenze | Cerca cause comuni tra le non classificate e propone regole |
+| Prepara la riunione di coordinamento | Riepilogo del periodo, aperte per gravità e responsabile, file da mandare |
+| Proponi una soluzione per un gruppo | Mostra un gruppo e prova uno spostamento senza toccare il modello |
+
+Ogni comando dice all'assistente di fermarsi a chiedere prima di salvare, proporre o spostare. Le approvazioni restano nella finestra di Revit.
+
 ## Autoprova
 
 Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocchi lontano dal modello, li cerca, confronta il risultato con quello che la geometria impone (cinque interferenze di volume noto, un contatto che non deve contare) e annulla tutto. Dice se la ricerca funziona su quel computer, senza modificare il modello. Conviene lanciarla in un progetto piccolo, perché controlla anche i modelli generici già presenti.
@@ -56,6 +80,10 @@ Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocc
 - **Spostamento provato**: l'assistente può chiedere cosa succederebbe spostando un elemento. Lo spostamento viene fatto e annullato, e si vede quali interferenze spariscono e quali nascono. Quello vero avviene solo dopo la conferma in Revit.
 - **Categorie indipendenti dalla lingua**: ogni categoria ha anche il suo codice interno (per esempio `OST_PipeCurves`). Test e regole scritti con il codice valgono su un Revit in qualsiasi lingua.
 - **Registro comune**: per un modello condiviso il registro sta accanto al modello centrale, e viene riletto quando un'altra persona lo ha modificato.
+- **Immagine**: quando mostra un'interferenza nel modello, l'assistente può ricevere un'immagine della vista, con gli elementi coinvolti bordati di rosso. Serve a lui per giudicare e a chi legge per vedere il punto senza cambiare finestra. La stessa immagine può finire in ogni segnalazione di un file BCF, fino a quaranta per file.
+- **Cosa è cambiato**: il registro tiene una riga per ogni lancio. L'assistente può chiedere quante interferenze sono comparse, sono state risolte, sono ricomparse o sono state accettate da una data, per coppia di categorie, e quante erano aperte allora e adesso.
+- **Avanzamento**: durante un test lungo il server manda l'avanzamento all'assistente, se il programma che lo ospita lo chiede.
+- **Lettura e modifica distinte**: ogni strumento dichiara se legge soltanto, se scrive nel registro o se cancella qualcosa o cambia il modello. Il programma che ospita l'assistente può così lasciar passare le letture e chiedere conferma per il resto.
 - **Identificativo IFC**: ogni elemento porta l'identificativo che avrà in un'esportazione IFC, così un altro programma ritrova gli elementi di un file BCF.
 
 ## Limiti noti del componente
@@ -70,6 +98,9 @@ Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocc
 - Con due sessioni di Revit aperte insieme, l'assistente si collega a una delle due senza poter scegliere.
 - Gli elementi dei modelli collegati vengono inquadrati nella vista ma non selezionati.
 - Lo spazio libero è misurato solo davanti a istanze di famiglia con un fronte orizzontale.
+- L'immagine si ottiene solo con la vista tagliata attorno agli elementi. Gli elementi dei modelli collegati non vengono bordati di rosso. Un'immagine troppo pesante non viene mandata.
+- Il confronto nel tempo conosce solo quello che i lanci hanno visto: se il modello è cambiato e i test non sono stati rilanciati, non lo sa. Il numero di aperte all'inizio del periodo manca per i lanci registrati con la versione 0.1.
+- L'avanzamento e la distinzione tra lettura e modifica dipendono dal programma che ospita l'assistente: il server li offre, ma non è stato verificato come Claude Desktop li usa.
 
 ## Come è fatto
 
@@ -79,7 +110,7 @@ assistente  <-- MCP su stdin/stdout -->  ClashMcp.Server  <-- pipe locale -->  c
 ```
 
 - Il **nucleo** non dipende dal modellatore. Vede il modello attraverso l'interfaccia `IModelSource` e chiede le conferme alla persona attraverso `IApprover`.
-- Il **server** pubblica la tabella degli strumenti del nucleo e inoltra ogni chiamata sulla pipe. Non ha dipendenze esterne.
+- Il **server** pubblica la tabella degli strumenti e i comandi pronti del nucleo e inoltra ogni chiamata sulla pipe. Non ha dipendenze esterne.
 - La **pipe** accetta solo l'utente corrente.
 - Il registro di un modello è un file JSON accanto al modello. Le esportazioni finiscono sempre nella cartella `clash-export` accanto al registro.
 

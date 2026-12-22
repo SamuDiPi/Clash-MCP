@@ -247,7 +247,7 @@ public class RegisterTests
         service.UpdateClashes(new[] { service.Query(new ClashFilter { Group = "4" }).Single().Key }, null, "=HYPERLINK(\"x\")", null);
 
         string exportDir = Path.Combine(source.Dir, "clash-export");
-        (string bcf, int topics) = service.ExportBcf(@"..\..\evil\report.exe", new ClashFilter(), perGroup: true);
+        (string bcf, int topics, _) = service.ExportBcf(@"..\..\evil\report.exe", new ClashFilter(), perGroup: true);
         Assert.Equal((Path.Combine(exportDir, "report.bcf"), 2), (bcf, topics));
 
         using (ZipArchive zip = ZipFile.OpenRead(bcf))
@@ -280,7 +280,7 @@ public class RegisterTests
         ElementInfo pipe = El(1, "Pipes");
         source.Next = new() { Raw(pipe, El(2, "Structural Framing")), Raw(pipe, El(3, "Structural Framing", document: "STR.rvt")) };
         service.RunTest(T, 10);
-        Assert.Equal(3, service.Show(null, "1", true));
+        Assert.Equal(3, service.Show(null, "1", true).Elements);
         Assert.Contains(new ElementRef("STR.rvt", 3), source.Shown);
         Assert.Throws<ArgumentException>(() => service.Show(null, null, true));
     }

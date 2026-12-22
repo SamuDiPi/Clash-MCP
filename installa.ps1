@@ -1,8 +1,9 @@
 # Installa Clash-MCP per l'utente corrente, senza diritti di amministratore:
 #   1. il server MCP, come programma unico che non richiede altro;
 #   2. il componente per Revit, compilato qui con le librerie del Revit installato;
-#   3. il collegamento in Claude Desktop.
-# Si avvia con un doppio clic su Installa.cmd. Niente lettere accentate in questo file:
+#   3. il collegamento in Claude Desktop, scrivendo nella sua configurazione oppure,
+#      con -Estensione, creando il pacchetto Clash-MCP.mcpb da aprire con un doppio clic.
+# Si avvia con un doppio clic su Installa.cmd, o su Installa-estensione.cmd per il pacchetto. Niente lettere accentate in questo file:
 # PowerShell 5.1 le leggerebbe male.
 
 param(
@@ -11,7 +12,8 @@ param(
     [string]$ConfigClaude = "$env:APPDATA\Claude\claude_desktop_config.json",
     [string]$Destinazione = "$env:LOCALAPPDATA\Clash-MCP",
     [switch]$SenzaRevit,
-    [switch]$SenzaClaude
+    [switch]$SenzaClaude,
+    [switch]$Estensione
 )
 
 $ErrorActionPreference = "Stop"
@@ -96,9 +98,45 @@ if (-not $SenzaRevit) {
     Write-Host "Installato in $env:APPDATA\Autodesk\Revit\Addins\$AnnoRevit"
 }
 
+# ---- pacchetto per Claude Desktop ------------------------------------------
+
+# Un pacchetto .mcpb e' un archivio zip con manifest.json e il programma: Claude Desktop lo
+# installa con un doppio clic, senza che nessuno tocchi il suo file di configurazione.
+$pacchetto = Join-Path $qui "Clash-MCP.mcpb"
+if ($Estensione) {
+    Passo "Pacchetto per Claude Desktop"
+    $lavoro = Join-Path $env:TEMP ("clash-mcpb-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $lavoro | Out-Null
+    try {
+        # Il manifesto lo scrive il programma stesso, dalle tabelle che pubblica. L'uscita va
+        # dritta nel file, cosi' PowerShell non ne cambia la codifica.
+        Start-Process -FilePath $server -ArgumentList "--manifest" -RedirectStandardOutput "$lavoro\manifest.json" -NoNewWindow -Wait
+        if (-not (Test-Path "$lavoro\manifest.json") -or (Get-Item "$lavoro\manifest.json").Length -eq 0) { Ferma "Il programma non ha scritto il manifesto del pacchetto." }
+        if (Test-Path $pacchetto) { Remove-Item $pacchetto -Force }
+        # I nomi dentro l'archivio vanno scritti a mano con la barra dritta: lasciando fare a
+        # PowerShell 5.1 escono con la barra rovesciata, che altri programmi non leggono.
+        Add-Type -AssemblyName System.IO.Compression
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $zip = [IO.Compression.ZipFile]::Open($pacchetto, [IO.Compression.ZipArchiveMode]::Create)
+        try {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, "$lavoro\manifest.json", "manifest.json") | Out-Null
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $server, "server/ClashMcp.Server.exe") | Out-Null
+        } finally {
+            $zip.Dispose()
+        }
+    } finally {
+        Remove-Item $lavoro -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "Creato: $pacchetto"
+    if ((Test-Path $ConfigClaude) -and ([IO.File]::ReadAllText($ConfigClaude) -match '"clash"\s*:')) {
+        Write-Host "Attenzione: nella configurazione di Claude Desktop c'e' gia' un server 'clash' messo da Installa.cmd." -ForegroundColor Yellow
+        Write-Host "Con il pacchetto diventerebbe doppio: togli quella voce da $ConfigClaude prima di aprire il pacchetto."
+    }
+}
+
 # ---- Claude Desktop -------------------------------------------------------
 
-if (-not $SenzaClaude) {
+if (-not $SenzaClaude -and -not $Estensione) {
     Passo "Collegamento a Claude Desktop"
     if (Collega-Claude $ConfigClaude $server) {
         Write-Host "Fatto. La configurazione di prima e' salvata in $ConfigClaude.prima-di-clash-mcp"
@@ -115,7 +153,10 @@ if (-not $SenzaRevit) {
     Write-Host "1. Apri Revit $AnnoRevit. Alla domanda sul componente Clash-MCP scegli 'Carica sempre'."
     Write-Host "2. Apri un modello: nella scheda Componenti aggiuntivi c'e' il pannello Clash-MCP."
 }
-if (-not $SenzaClaude) {
+if ($Estensione) {
+    Write-Host "3. Fai doppio clic su Clash-MCP.mcpb, in questa cartella: Claude Desktop chiede se installarlo."
+    Write-Host "4. Chiedi a Claude: 'Dimmi lo stato del modello aperto in Revit'."
+} elseif (-not $SenzaClaude) {
     Write-Host "3. Chiudi del tutto Claude Desktop (anche dall'icona vicino all'orologio) e riaprilo."
     Write-Host "4. Chiedi a Claude: 'Dimmi lo stato del modello aperto in Revit'."
 }

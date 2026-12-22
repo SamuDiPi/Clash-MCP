@@ -7,7 +7,8 @@ namespace ClashMcp.Core;
 
 /// <summary>
 /// The local channel between the add-in, which owns the register, and the MCP server process.
-/// One request per connection, one JSON line each way. The pipe accepts the current user only.
+/// One request per connection, one JSON line each way; while a long tool runs, the add-in may
+/// send lines that only tell how far it is before the answer. The pipe accepts the current user only.
 /// </summary>
 public static class Pipe
 {
@@ -44,7 +45,12 @@ public static class Pipe
                 using var writer = new StreamWriter(pipe, Utf8, 4096, leaveOpen: true);
                 string? line = reader.ReadLine();
                 if (line is null) return;
-                writer.WriteLine(Answer(line, service));
+                string answer = Answer(line, service, (done, total) =>
+                {
+                    writer.WriteLine(new JsonObject { ["progress"] = done, ["total"] = total }.ToJsonString());
+                    writer.Flush();
+                });
+                writer.WriteLine(answer);
                 writer.Flush();
             }
         }
@@ -54,15 +60,22 @@ public static class Pipe
         }
     }
 
-    static string Answer(string line, ClashService service)
+    static string Answer(string line, ClashService service, Action<int, int> progress)
     {
         try
         {
             using JsonDocument request = JsonDocument.Parse(line);
             string tool = request.RootElement.GetProperty("tool").GetString() ?? "";
             JsonElement args = request.RootElement.TryGetProperty("args", out JsonElement a) ? a : default;
-            object? result = Tools.Call(service, tool, args);
-            return new JsonObject { ["ok"] = true, ["result"] = JsonSerializer.SerializeToNode(result, Json.Options) }.ToJsonString();
+            object? result = Tools.Call(service, tool, args, progress);
+            var answer = new JsonObject { ["ok"] = true };
+            if (result is Pictured pictured)
+            {
+                result = pictured.Value;
+                answer["image"] = new JsonObject { ["mimeType"] = pictured.Image.MimeType, ["data"] = Convert.ToBase64String(pictured.Image.Data) };
+            }
+            answer["result"] = JsonSerializer.SerializeToNode(result, Json.Options);
+            return answer.ToJsonString();
         }
         catch (Exception e)
         {
@@ -70,8 +83,9 @@ public static class Pipe
         }
     }
 
-    /// <summary>Sends one tool call and returns the JSON of its result. Throws PipeException on failure.</summary>
-    public static string Call(string pipeName, string tool, JsonElement args, int connectTimeoutMs = 2000)
+    /// <summary>Sends one tool call and returns its result. Throws PipeException on failure.</summary>
+    /// <param name="progress">Called with (done, total) while a long tool runs.</param>
+    public static ToolAnswer Call(string pipeName, string tool, JsonElement args, Action<int, int>? progress = null, int connectTimeoutMs = 2000)
     {
         using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.CurrentUserOnly);
         try
@@ -88,13 +102,31 @@ public static class Pipe
         if (args.ValueKind == JsonValueKind.Object) request["args"] = JsonNode.Parse(args.GetRawText());
         writer.WriteLine(request.ToJsonString());
         writer.Flush();
-        string line = reader.ReadLine() ?? throw new PipeException("The add-in closed the connection without answering.");
-        using JsonDocument answer = JsonDocument.Parse(line);
-        if (!answer.RootElement.GetProperty("ok").GetBoolean())
-            throw new PipeException(answer.RootElement.GetProperty("error").GetString() ?? "Unknown error.");
-        return answer.RootElement.GetProperty("result").GetRawText();
+        while (true)
+        {
+            string line = reader.ReadLine() ?? throw new PipeException("The add-in closed the connection without answering.");
+            using JsonDocument answer = JsonDocument.Parse(line);
+            JsonElement root = answer.RootElement;
+            if (!root.TryGetProperty("ok", out JsonElement ok))
+            {
+                if (progress is not null && root.TryGetProperty("progress", out JsonElement done) && root.TryGetProperty("total", out JsonElement total))
+                    progress(done.GetInt32(), total.GetInt32());
+                continue;
+            }
+            if (!ok.GetBoolean()) throw new PipeException(root.GetProperty("error").GetString() ?? "Unknown error.");
+            ToolImage? image = root.TryGetProperty("image", out JsonElement i)
+                ? new ToolImage(i.GetProperty("mimeType").GetString() ?? "image/png", i.GetProperty("data").GetString() ?? "")
+                : null;
+            return new ToolAnswer(root.GetProperty("result").GetRawText(), image);
+        }
     }
 }
+
+/// <summary>A picture as it travels to the assistant: base-64 data and its type.</summary>
+public sealed record ToolImage(string MimeType, string Data);
+
+/// <summary>The result of a tool call: its JSON and, for some tools, a picture.</summary>
+public sealed record ToolAnswer(string Json, ToolImage? Image = null);
 
 public sealed class PipeException : Exception
 {

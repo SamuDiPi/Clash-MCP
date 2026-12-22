@@ -39,8 +39,11 @@ public interface IModelSource
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
 
-    /// <summary>Selects the elements and frames them in a 3D view.</summary>
-    void Show(IReadOnlyList<ElementRef> elements, bool sectionBox);
+    /// <summary>
+    /// Selects the elements and frames them in a 3D view. When an image is asked for, returns a
+    /// picture of that view, or null when it could not be taken.
+    /// </summary>
+    ViewImage? Show(IReadOnlyList<ElementRef> elements, bool sectionBox, ImageKind image = ImageKind.None);
 }
 
 public sealed class SearchOptions

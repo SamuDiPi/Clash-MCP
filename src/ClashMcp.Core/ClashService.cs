@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 
@@ -49,6 +50,37 @@ public sealed class MoveOutcome
     public List<string>? Warnings { get; set; }
     public bool Applied { get; set; }
     public string? UserDecision { get; set; }
+}
+
+/// <summary>What changed in the register from a moment on.</summary>
+public sealed class ChangeReport
+{
+    public DateTime Since { get; set; }
+    public DateTime Until { get; set; }
+    /// <summary>Runs recorded in the period.</summary>
+    public int Runs { get; set; }
+    public int New { get; set; }
+    public int Resolved { get; set; }
+    public int Reopened { get; set; }
+    public int Accepted { get; set; }
+    /// <summary>Open clashes now, accepted ones not counted.</summary>
+    public int OpenNow { get; set; }
+    /// <summary>Open clashes at the start of the period, when the runs before it recorded the figure.</summary>
+    public int? OpenThen { get; set; }
+    public List<CategoryChange> ByCategories { get; set; } = new();
+    /// <summary>Up to fifty keys of each kind, most severe first.</summary>
+    public List<string> NewKeys { get; set; } = new();
+    public List<string> ResolvedKeys { get; set; } = new();
+    public List<string> ReopenedKeys { get; set; } = new();
+}
+
+public sealed class CategoryChange
+{
+    public string Categories { get; set; } = "";
+    public int New { get; set; }
+    public int Resolved { get; set; }
+    public int Reopened { get; set; }
+    public int OpenNow { get; set; }
 }
 
 public sealed class GroupSummary
@@ -212,7 +244,7 @@ public sealed class ClashService
     /// Starts a test and waits up to <paramref name="waitSeconds"/> for it. A search that takes
     /// longer keeps running: the summary comes back with Running set, and RunStatus gets the rest.
     /// </summary>
-    public RunSummary RunTest(string name, double waitSeconds, bool onlyChanged = false)
+    public RunSummary RunTest(string name, double waitSeconds, bool onlyChanged = false, Action<int, int>? progress = null)
     {
         Sync();
         TestDefinition test;
@@ -237,7 +269,7 @@ public sealed class ClashService
             }
         });
         _run = run;
-        return Wait(run, waitSeconds);
+        return Wait(run, waitSeconds, progress);
     }
 
     /// <summary>Asks the running search to stop. The register stays as it was before the run.</summary>
@@ -249,17 +281,31 @@ public sealed class ClashService
         return true;
     }
 
-    public RunSummary RunStatus(double waitSeconds)
+    public RunSummary RunStatus(double waitSeconds, Action<int, int>? progress = null)
     {
         RunState run = _run ?? throw new InvalidOperationException("No test has been started in this session.");
-        return Wait(run, waitSeconds);
+        return Wait(run, waitSeconds, progress);
     }
 
-    static RunSummary Wait(RunState run, double waitSeconds)
+    /// <summary>Waits for the run, telling how far it is each time that changes.</summary>
+    static RunSummary Wait(RunState run, double waitSeconds, Action<int, int>? progress)
     {
+        double limit = Math.Clamp(waitSeconds, 0, 300);
+        var clock = Stopwatch.StartNew();
+        int told = -1;
         try
         {
-            if (run.Task.Wait(TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 300)))) return run.Task.Result;
+            while (true)
+            {
+                double left = limit - clock.Elapsed.TotalSeconds;
+                if (run.Task.Wait(TimeSpan.FromSeconds(Math.Clamp(left, 0, 0.5)))) return run.Task.Result;
+                if (progress is not null && run.Total > 0 && run.Done != told)
+                {
+                    told = run.Done;
+                    progress(told, run.Total);
+                }
+                if (left <= 0) break;
+            }
         }
         catch (AggregateException e) when (e.InnerException is OperationCanceledException)
         {
@@ -298,7 +344,7 @@ public sealed class ClashService
             if (!seen.Add(key)) continue;
             if (byKey.TryGetValue(key, out Clash? clash))
             {
-                if (clash.Status == ClashStatus.Resolved) { clash.Status = ClashStatus.Active; clash.ResolvedAt = null; summary.Reopened++; }
+                if (clash.Status == ClashStatus.Resolved) { clash.Status = ClashStatus.Active; clash.ResolvedAt = null; clash.ReopenedAt = now; summary.Reopened++; }
                 else if (clash.Status == ClashStatus.New) clash.Status = ClashStatus.Active;
             }
             else
@@ -332,9 +378,16 @@ public sealed class ClashService
         summary.Found = seen.Count;
         summary.Groups = open.Select(c => c.Group).Distinct().Count();
         summary.OpenBySeverity = BySeverity(open.Where(c => c.Status != ClashStatus.Approved));
-        _data.Runs.Add(new RunRecord { Test = test.Name, At = now, Found = summary.Found, New = summary.New, Reopened = summary.Reopened, Resolved = summary.Resolved });
+        _data.Runs.Add(new RunRecord
+        {
+            Test = test.Name, At = now, Found = summary.Found, New = summary.New, Reopened = summary.Reopened, Resolved = summary.Resolved,
+            Open = summary.OpenBySeverity.Values.Sum(), OpenBySeverity = summary.OpenBySeverity, Partial = summary.Partial,
+        });
+        if (_data.Runs.Count > MaxRuns) _data.Runs.RemoveRange(0, _data.Runs.Count - MaxRuns);
         return summary;
     }
+
+    const int MaxRuns = 500;
 
     static string GroupId(ElementInfo e) => e.Document.Length == 0 ? e.Id.ToString() : e.Document + ":" + e.Id;
 
@@ -430,6 +483,83 @@ public sealed class ClashService
         return _source.GetElement(element);
     }
 
+    // ---- history ---------------------------------------------------------
+
+    /// <summary>The recorded runs, latest first.</summary>
+    public List<RunRecord> ListRuns(string? test, int limit)
+    {
+        Sync();
+        lock (_lock)
+        {
+            return _data.Runs.Where(r => test is null || string.Equals(r.Test, test, StringComparison.OrdinalIgnoreCase))
+                        .OrderByDescending(r => r.At).Take(Math.Clamp(limit, 1, MaxRuns)).ToList();
+        }
+    }
+
+    /// <summary>
+    /// What changed from a moment on: clashes that appeared, were resolved, came back, were accepted.
+    /// Without a moment, the period starts a day before the latest run, which is the last session of work.
+    /// </summary>
+    public ChangeReport ChangesSince(DateTime? since, string? test)
+    {
+        Sync();
+        lock (_lock)
+        {
+            bool Mine(string name) => test is null || string.Equals(name, test, StringComparison.OrdinalIgnoreCase);
+            List<RunRecord> runs = _data.Runs.Where(r => Mine(r.Test)).ToList();
+            DateTime now = Clock();
+            DateTime from = since?.ToUniversalTime() ?? (runs.Count > 0 ? runs.Max(r => r.At).AddDays(-1) : now.AddDays(-1));
+            var report = new ChangeReport { Since = from, Until = now, Runs = runs.Count(r => r.At >= from) };
+
+            var rows = new Dictionary<string, CategoryChange>();
+            CategoryChange Row(Clash c)
+            {
+                string x = c.A.Category, y = c.B.Category;
+                if (string.CompareOrdinal(x, y) > 0) (x, y) = (y, x);
+                string key = x + " / " + y;
+                if (!rows.TryGetValue(key, out CategoryChange? row)) rows[key] = row = new CategoryChange { Categories = key };
+                return row;
+            }
+            var fresh = new List<Clash>();
+            var gone = new List<Clash>();
+            var back = new List<Clash>();
+            foreach (Clash c in _data.Clashes.Where(c => Mine(c.Test)))
+            {
+                bool open = c.Status is ClashStatus.New or ClashStatus.Active;
+                if (open) { report.OpenNow++; Row(c).OpenNow++; }
+                if (c.Status == ClashStatus.Resolved)
+                {
+                    if (c.ResolvedAt >= from && c.FirstSeen < from) { gone.Add(c); Row(c).Resolved++; }
+                    continue;
+                }
+                if (c.FirstSeen >= from) { fresh.Add(c); Row(c).New++; }
+                else if (c.ReopenedAt >= from) { back.Add(c); Row(c).Reopened++; }
+                if (c.Status == ClashStatus.Approved && c.ApprovedAt >= from) report.Accepted++;
+            }
+            report.New = fresh.Count;
+            report.Resolved = gone.Count;
+            report.Reopened = back.Count;
+            static List<string> Keys(List<Clash> list) =>
+                list.OrderByDescending(c => c.Severity).ThenBy(c => c.Key, StringComparer.Ordinal).Take(50).Select(c => c.Key).ToList();
+            report.NewKeys = Keys(fresh);
+            report.ResolvedKeys = Keys(gone);
+            report.ReopenedKeys = Keys(back);
+            report.ByCategories = rows.Values.Where(r => r.New + r.Resolved + r.Reopened + r.OpenNow > 0)
+                .OrderByDescending(r => r.New + r.Reopened).ThenByDescending(r => r.OpenNow).ThenBy(r => r.Categories, StringComparer.Ordinal).ToList();
+
+            // The figure at the start is known only if the last run of every test before it recorded one.
+            int then = 0;
+            bool known = true;
+            foreach (IGrouping<string, RunRecord> g in runs.Where(r => r.At < from).GroupBy(r => r.Test))
+            {
+                RunRecord last = g.OrderBy(r => r.At).Last();
+                if (last.Open is int n) then += n; else known = false;
+            }
+            report.OpenThen = known ? then : null;
+            return report;
+        }
+    }
+
     // ---- changing clashes ------------------------------------------------
 
     /// <summary>
@@ -457,8 +587,8 @@ public sealed class ClashService
         {
             foreach (Clash c in targets)
             {
-                if (status == ClashStatus.Approved) { c.Status = ClashStatus.Approved; c.ApprovedBy = _approver.UserName; }
-                else if (status == ClashStatus.Active && c.Status == ClashStatus.Approved) { c.Status = ClashStatus.Active; c.ApprovedBy = null; }
+                if (status == ClashStatus.Approved) { c.Status = ClashStatus.Approved; c.ApprovedBy = _approver.UserName; c.ApprovedAt = Clock(); }
+                else if (status == ClashStatus.Active && c.Status == ClashStatus.Approved) { c.Status = ClashStatus.Active; c.ApprovedBy = null; c.ApprovedAt = null; }
                 if (note is not null) c.Note = note.Length == 0 ? null : note;
                 if (assignee is not null) c.Assignee = assignee.Length == 0 ? null : assignee;
             }
@@ -467,8 +597,14 @@ public sealed class ClashService
         return (targets.Count, decision);
     }
 
-    /// <summary>Shows in the model the elements of the given clashes, or of a whole group.</summary>
-    public int Show(IReadOnlyList<string>? keys, string? group, bool sectionBox)
+    static List<ElementRef> Elements(IEnumerable<Clash> clashes) =>
+        clashes.SelectMany(c => new[] { new ElementRef(c.A.Document, c.A.Id), new ElementRef(c.B.Document, c.B.Id) }).Distinct().ToList();
+
+    /// <summary>
+    /// Shows in the model the elements of the given clashes, or of a whole group, and returns
+    /// a picture of the view when one is asked for and could be taken.
+    /// </summary>
+    public (int Elements, ViewImage? Image) Show(IReadOnlyList<string>? keys, string? group, bool sectionBox, bool image = false)
     {
         Sync();
         List<ElementRef> elements;
@@ -477,12 +613,11 @@ public sealed class ClashService
             IEnumerable<Clash> clashes = group is not null
                 ? _data.Clashes.Where(c => c.Group == group && c.Status != ClashStatus.Resolved)
                 : (keys ?? Array.Empty<string>()).Select(ByKey);
-            elements = clashes.SelectMany(c => new[] { new ElementRef(c.A.Document, c.A.Id), new ElementRef(c.B.Document, c.B.Id) })
-                              .Distinct().ToList();
+            elements = Elements(clashes);
         }
         if (elements.Count == 0) throw new ArgumentException("Nothing to show: give clash keys or a group with open clashes.");
-        _source.Show(elements, sectionBox);
-        return elements.Count;
+        ViewImage? picture = _source.Show(elements, sectionBox, image ? ImageKind.Jpeg : ImageKind.None);
+        return (elements.Count, picture);
     }
 
     // ---- rules -----------------------------------------------------------
@@ -791,14 +926,37 @@ public sealed class ClashService
         return Path.Combine(dir, name + extension);
     }
 
-    public (string Path, int Topics) ExportBcf(string fileName, ClashFilter filter, bool perGroup)
+    /// <summary>A picture per issue moves the view of the model once for each: more than this is refused.</summary>
+    public const int MaxSnapshots = 40;
+
+    public (string Path, int Topics, int Snapshots) ExportBcf(string fileName, ClashFilter filter, bool perGroup, bool snapshots = false)
     {
         Sync();
+        string path;
+        List<List<Clash>> topics;
         lock (_lock)
         {
-            string path = ExportPath(fileName, ".bcf");
-            int topics = BcfWriter.Write(path, Select(filter), perGroup, _approver.UserName, Clock());
-            return (path, topics);
+            path = ExportPath(fileName, ".bcf");
+            topics = BcfWriter.Topics(Select(filter), perGroup);
+        }
+        // Pictures are taken outside the lock: each one waits for the modelling program.
+        var pictures = new Dictionary<int, byte[]>();
+        if (snapshots)
+        {
+            if (topics.Count > MaxSnapshots)
+                throw new ArgumentException($"Snapshots are limited to {MaxSnapshots} issues per file and this export has {topics.Count}: narrow the filter, or export without snapshots.");
+            for (int i = 0; i < topics.Count; i++)
+            {
+                ViewImage? picture;
+                try { picture = _source.Show(Elements(topics[i]), true, ImageKind.Png); }
+                catch (InvalidOperationException) { picture = null; } // the elements are gone: the issue goes out without picture
+                if (picture is not null) pictures[i] = picture.Data;
+            }
+        }
+        lock (_lock)
+        {
+            BcfWriter.Write(path, topics, perGroup, _approver.UserName, Clock(), pictures);
+            return (path, topics.Count, pictures.Count);
         }
     }
 

@@ -88,6 +88,10 @@ public sealed class Clash
     public DateTime FirstSeen { get; set; }
     public DateTime LastSeen { get; set; }
     public DateTime? ResolvedAt { get; set; }
+    /// <summary>When a resolved clash was last found again.</summary>
+    public DateTime? ReopenedAt { get; set; }
+    /// <summary>When the clash was accepted as it is.</summary>
+    public DateTime? ApprovedAt { get; set; }
 
     public string? Level() => A.Level ?? B.Level;
 
@@ -220,7 +224,17 @@ public sealed class RunRecord
     public int New { get; set; }
     public int Reopened { get; set; }
     public int Resolved { get; set; }
+    /// <summary>Open clashes of the test after this run, accepted ones not counted. Null in records written before this was kept.</summary>
+    public int? Open { get; set; }
+    public Dictionary<string, int>? OpenBySeverity { get; set; }
+    /// <summary>True when only the changed elements were checked again.</summary>
+    public bool Partial { get; set; }
 }
+
+/// <summary>A picture of the view that shows some elements.</summary>
+public sealed record ViewImage(string MimeType, byte[] Data);
+
+public enum ImageKind { None, Jpeg, Png }
 
 /// <summary>Everything the register keeps for one model. Saved as one JSON file.</summary>
 public sealed class ProjectData
