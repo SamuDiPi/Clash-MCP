@@ -1,0 +1,592 @@
+using System.Globalization;
+using System.Text;
+
+namespace ClashMcp.Core;
+
+public sealed class ClashFilter
+{
+    public string? Test { get; set; }
+    public List<ClashStatus>? Statuses { get; set; }
+    public List<Severity>? Severities { get; set; }
+    public string? Group { get; set; }
+    public string? Level { get; set; }
+    public string? Rule { get; set; }
+    /// <summary>Resolved clashes are left out unless asked for by status or by this flag.</summary>
+    public bool IncludeResolved { get; set; }
+}
+
+public sealed class RunSummary
+{
+    public string Test { get; set; } = "";
+    public bool Running { get; set; }
+    public int Done { get; set; }
+    public int Total { get; set; }
+    public int Found { get; set; }
+    public int New { get; set; }
+    public int Reopened { get; set; }
+    public int Resolved { get; set; }
+    public int BelowTolerance { get; set; }
+    public int Unverified { get; set; }
+    public int Groups { get; set; }
+    public Dictionary<string, int> OpenBySeverity { get; set; } = new();
+}
+
+public sealed class GroupSummary
+{
+    public string Key { get; set; } = "";
+    public string Label { get; set; } = "";
+    public int Count { get; set; }
+    public Severity Worst { get; set; }
+    public int Unclassified { get; set; }
+    public List<string> SampleKeys { get; set; } = new();
+}
+
+/// <summary>
+/// The clash register of the open model: saved tests, clashes that keep their state from one
+/// run to the next, groups, and the rules that classify them. Safe to call from any thread.
+/// </summary>
+public sealed class ClashService
+{
+    readonly IModelSource _source;
+    readonly IApprover _approver;
+    readonly object _lock = new();
+    ProjectData _data = new();
+    string? _path;
+    RunState? _run;
+
+    public Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
+
+    sealed class RunState
+    {
+        public string Test = "";
+        public int Done, Total;
+        public Task<RunSummary> Task = null!;
+    }
+
+    public ClashService(IModelSource source, IApprover approver)
+    {
+        _source = source;
+        _approver = approver;
+    }
+
+    // ---- model and store -------------------------------------------------
+
+    void EnsureIdle()
+    {
+        RunState? run = _run;
+        if (run is not null && !run.Task.IsCompleted)
+            throw new InvalidOperationException($"Test '{run.Test}' is still running ({run.Done}/{run.Total}). Call run_status and wait for it.");
+    }
+
+    /// <summary>Loads the register of whatever model is open now.</summary>
+    ModelInfo Sync()
+    {
+        EnsureIdle();
+        ModelInfo model = _source.GetModel();
+        lock (_lock)
+        {
+            if (!string.Equals(model.StorePath, _path, StringComparison.OrdinalIgnoreCase))
+            {
+                _data = JsonStore.Load(model.StorePath);
+                _path = model.StorePath;
+            }
+        }
+        return model;
+    }
+
+    void Save() => JsonStore.Save(_path!, _data);
+
+    public object ModelStatus()
+    {
+        ModelInfo model = Sync();
+        ModelSummary summary = _source.Describe();
+        lock (_lock)
+        {
+            return new
+            {
+                title = model.Title,
+                registerFile = model.StorePath,
+                levels = summary.Levels,
+                links = summary.Links,
+                categories = summary.Categories,
+                tests = _data.Tests.Count,
+                openClashes = _data.Clashes.Count(c => c.Status != ClashStatus.Resolved),
+                openBySeverity = BySeverity(_data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active)),
+                rulesApproved = _data.Rules.Count(r => r.State == RuleState.Approved),
+                rulesWaitingForApproval = _data.Rules.Count(r => r.State == RuleState.Proposed),
+            };
+        }
+    }
+
+    static Dictionary<string, int> BySeverity(IEnumerable<Clash> clashes) =>
+        clashes.GroupBy(c => c.Severity).OrderByDescending(g => g.Key).ToDictionary(g => g.Key.ToString(), g => g.Count());
+
+    // ---- tests -----------------------------------------------------------
+
+    public List<TestDefinition> ListTests()
+    {
+        Sync();
+        lock (_lock) return _data.Tests.ToList();
+    }
+
+    public TestDefinition SaveTest(TestDefinition test)
+    {
+        if (string.IsNullOrWhiteSpace(test.Name)) throw new ArgumentException("The test needs a name.");
+        if (test.CategoriesA.Count == 0 || test.CategoriesB.Count == 0)
+            throw new ArgumentException("The test needs at least one category on each side.");
+        if (test.MinVolumeCm3 < 0) throw new ArgumentException("The tolerance cannot be negative.");
+        Sync();
+        lock (_lock)
+        {
+            TestDefinition? old = Find(test.Name);
+            if (old is not null)
+            {
+                test.Name = old.Name;
+                test.LastRun = old.LastRun;
+                _data.Tests[_data.Tests.IndexOf(old)] = test;
+            }
+            else _data.Tests.Add(test);
+            Save();
+            return test;
+        }
+    }
+
+    /// <summary>Deletes a test together with the clashes it recorded.</summary>
+    public int DeleteTest(string name)
+    {
+        Sync();
+        lock (_lock)
+        {
+            TestDefinition test = Find(name) ?? throw new KeyNotFoundException($"No test named '{name}'.");
+            _data.Tests.Remove(test);
+            int removed = _data.Clashes.RemoveAll(c => c.Test == test.Name);
+            Save();
+            return removed;
+        }
+    }
+
+    TestDefinition? Find(string name) =>
+        _data.Tests.FirstOrDefault(t => string.Equals(t.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    // ---- running ---------------------------------------------------------
+
+    /// <summary>
+    /// Starts a test and waits up to <paramref name="waitSeconds"/> for it. A search that takes
+    /// longer keeps running: the summary comes back with Running set, and RunStatus gets the rest.
+    /// </summary>
+    public RunSummary RunTest(string name, double waitSeconds)
+    {
+        Sync();
+        TestDefinition test;
+        lock (_lock) test = Find(name) ?? throw new KeyNotFoundException($"No test named '{name}'.");
+        var run = new RunState { Test = test.Name };
+        run.Task = Task.Run(() =>
+        {
+            IReadOnlyList<RawClash> raw = _source.FindClashes(test, (done, total) => { run.Done = done; run.Total = total; });
+            lock (_lock)
+            {
+                RunSummary summary = Merge(test, raw);
+                Save();
+                return summary;
+            }
+        });
+        _run = run;
+        return Wait(run, waitSeconds);
+    }
+
+    public RunSummary RunStatus(double waitSeconds)
+    {
+        RunState run = _run ?? throw new InvalidOperationException("No test has been started in this session.");
+        return Wait(run, waitSeconds);
+    }
+
+    static RunSummary Wait(RunState run, double waitSeconds)
+    {
+        try
+        {
+            if (run.Task.Wait(TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 300)))) return run.Task.Result;
+        }
+        catch (AggregateException e) when (e.InnerException is not null)
+        {
+            throw new InvalidOperationException($"Test '{run.Test}' failed: {e.InnerException.Message}", e.InnerException);
+        }
+        return new RunSummary { Test = run.Test, Running = true, Done = run.Done, Total = run.Total };
+    }
+
+    /// <summary>Folds the result of a run into the register, keeping what was known about each clash.</summary>
+    RunSummary Merge(TestDefinition test, IReadOnlyList<RawClash> raw)
+    {
+        DateTime now = Clock();
+        var summary = new RunSummary { Test = test.Name };
+        var byKey = _data.Clashes.Where(c => c.Test == test.Name).ToDictionary(c => c.Key);
+        var seen = new HashSet<string>();
+
+        foreach (RawClash r in raw)
+        {
+            // An unverified clash has no trustworthy volume, so the tolerance cannot dismiss it.
+            if (r.Verified && r.VolumeCm3 < test.MinVolumeCm3) { summary.BelowTolerance++; continue; }
+            string key = Clash.MakeKey(test.Name, r.A, r.B);
+            if (!seen.Add(key)) continue;
+            if (byKey.TryGetValue(key, out Clash? clash))
+            {
+                if (clash.Status == ClashStatus.Resolved) { clash.Status = ClashStatus.Active; clash.ResolvedAt = null; summary.Reopened++; }
+                else if (clash.Status == ClashStatus.New) clash.Status = ClashStatus.Active;
+            }
+            else
+            {
+                clash = new Clash { Key = key, Test = test.Name, Status = ClashStatus.New, FirstSeen = now };
+                _data.Clashes.Add(clash);
+                summary.New++;
+            }
+            clash.A = r.A; clash.B = r.B;
+            clash.VolumeCm3 = r.VolumeCm3; clash.X = r.X; clash.Y = r.Y; clash.Z = r.Z;
+            clash.Verified = r.Verified;
+            clash.LastSeen = now;
+            if (!r.Verified) summary.Unverified++;
+        }
+
+        foreach (Clash gone in byKey.Values.Where(c => !seen.Contains(c.Key) && c.Status != ClashStatus.Resolved))
+        {
+            gone.Status = ClashStatus.Resolved;
+            gone.ResolvedAt = now;
+            summary.Resolved++;
+        }
+
+        List<Clash> open = _data.Clashes.Where(c => c.Test == test.Name && c.Status != ClashStatus.Resolved).ToList();
+        foreach (Clash c in open) RuleEngine.Classify(c, _data.Rules);
+        Regroup(open);
+
+        test.LastRun = now;
+        summary.Found = seen.Count;
+        summary.Groups = open.Select(c => c.Group).Distinct().Count();
+        summary.OpenBySeverity = BySeverity(open.Where(c => c.Status != ClashStatus.Approved));
+        _data.Runs.Add(new RunRecord { Test = test.Name, At = now, Found = summary.Found, New = summary.New, Reopened = summary.Reopened, Resolved = summary.Resolved });
+        return summary;
+    }
+
+    static string GroupId(ElementInfo e) => e.Document.Length == 0 ? e.Id.ToString() : e.Document + ":" + e.Id;
+
+    /// <summary>
+    /// Groups each clash under the one of its two elements that clashes the most, so a pipe
+    /// through forty joists is one problem and not forty.
+    /// </summary>
+    static void Regroup(List<Clash> clashes)
+    {
+        var count = new Dictionary<string, int>();
+        foreach (Clash c in clashes)
+        {
+            count[GroupId(c.A)] = count.GetValueOrDefault(GroupId(c.A)) + 1;
+            count[GroupId(c.B)] = count.GetValueOrDefault(GroupId(c.B)) + 1;
+        }
+        foreach (Clash c in clashes)
+        {
+            string a = GroupId(c.A), b = GroupId(c.B);
+            int diff = count[a] - count[b];
+            c.Group = diff > 0 || (diff == 0 && string.CompareOrdinal(a, b) <= 0) ? a : b;
+        }
+    }
+
+    // ---- reading ---------------------------------------------------------
+
+    public List<Clash> Query(ClashFilter filter)
+    {
+        Sync();
+        lock (_lock) return Select(filter);
+    }
+
+    List<Clash> Select(ClashFilter f)
+    {
+        IEnumerable<Clash> q = _data.Clashes;
+        if (f.Test is not null) q = q.Where(c => string.Equals(c.Test, f.Test, StringComparison.OrdinalIgnoreCase));
+        if (f.Statuses is { Count: > 0 }) q = q.Where(c => f.Statuses.Contains(c.Status));
+        else if (!f.IncludeResolved) q = q.Where(c => c.Status != ClashStatus.Resolved);
+        if (f.Severities is { Count: > 0 }) q = q.Where(c => f.Severities.Contains(c.Severity));
+        if (f.Group is not null) q = q.Where(c => c.Group == f.Group);
+        if (f.Level is not null) q = q.Where(c => string.Equals(c.Level(), f.Level, StringComparison.OrdinalIgnoreCase));
+        if (f.Rule is not null) q = q.Where(c => string.Equals(c.RuleId, f.Rule, StringComparison.OrdinalIgnoreCase));
+        return q.OrderByDescending(c => c.Severity).ThenBy(c => c.Group, StringComparer.Ordinal)
+                .ThenByDescending(c => c.VolumeCm3).ThenBy(c => c.Key, StringComparer.Ordinal).ToList();
+    }
+
+    public Clash GetClash(string key)
+    {
+        Sync();
+        lock (_lock) return ByKey(key);
+    }
+
+    Clash ByKey(string key) =>
+        _data.Clashes.FirstOrDefault(c => c.Key == key) ?? throw new KeyNotFoundException($"No clash with key '{key}'.");
+
+    /// <summary>Groups the filtered clashes by element, system, level, rule, severity or category pair.</summary>
+    public List<GroupSummary> Groups(ClashFilter filter, string by)
+    {
+        Sync();
+        lock (_lock)
+        {
+            Func<Clash, (string Key, string Label)> keyOf = by switch
+            {
+                "element" => c => (c.Group, (GroupId(c.A) == c.Group ? c.A : c.B).Label()),
+                "system" => c => Pair(c.A.System ?? "(no system)", c.B.System ?? "(no system)"),
+                "level" => c => Same(c.Level() ?? "(no level)"),
+                "rule" => c => Same(c.RuleId ?? "(no rule)"),
+                "severity" => c => Same(c.Severity.ToString()),
+                "categories" => c => Pair(c.A.Category, c.B.Category),
+                _ => throw new ArgumentException("by must be element, system, level, rule, severity or categories."),
+            };
+            return Select(filter).GroupBy(c => keyOf(c).Key).Select(g => new GroupSummary
+            {
+                Key = g.Key,
+                Label = keyOf(g.First()).Label,
+                Count = g.Count(),
+                Worst = g.Max(c => c.Severity),
+                Unclassified = g.Count(c => c.Severity == Severity.Unclassified),
+                SampleKeys = g.Take(3).Select(c => c.Key).ToList(),
+            }).OrderByDescending(g => g.Worst).ThenByDescending(g => g.Count).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
+        }
+
+        static (string, string) Same(string s) => (s, s);
+        static (string, string) Pair(string x, string y)
+        {
+            if (string.CompareOrdinal(x, y) > 0) (x, y) = (y, x);
+            return Same(x + " / " + y);
+        }
+    }
+
+    public ElementInfo? GetElement(ElementRef element)
+    {
+        Sync();
+        return _source.GetElement(element);
+    }
+
+    // ---- changing clashes ------------------------------------------------
+
+    /// <summary>
+    /// Sets note and assignee, or reopens accepted clashes. Accepting a clash (status Approved)
+    /// is asked to the person at the model and takes effect only if they say yes.
+    /// </summary>
+    public (int Changed, Decision? Decision) UpdateClashes(IReadOnlyList<string> keys, ClashStatus? status, string? note, string? assignee)
+    {
+        if (status is ClashStatus.New or ClashStatus.Resolved)
+            throw new ArgumentException("New and Resolved are set by running the test, not by hand.");
+        Sync();
+        List<Clash> targets;
+        lock (_lock) targets = keys.Distinct().Select(ByKey).ToList();
+
+        Decision? decision = null;
+        if (status == ClashStatus.Approved)
+        {
+            if (targets.Any(c => c.Status == ClashStatus.Resolved))
+                throw new ArgumentException("A resolved clash cannot be accepted.");
+            decision = _approver.ConfirmAcceptance(targets, note);
+            if (decision != Decision.Approved) return (0, decision);
+        }
+
+        lock (_lock)
+        {
+            foreach (Clash c in targets)
+            {
+                if (status == ClashStatus.Approved) { c.Status = ClashStatus.Approved; c.ApprovedBy = _approver.UserName; }
+                else if (status == ClashStatus.Active && c.Status == ClashStatus.Approved) { c.Status = ClashStatus.Active; c.ApprovedBy = null; }
+                if (note is not null) c.Note = note.Length == 0 ? null : note;
+                if (assignee is not null) c.Assignee = assignee.Length == 0 ? null : assignee;
+            }
+            Save();
+        }
+        return (targets.Count, decision);
+    }
+
+    /// <summary>Shows in the model the elements of the given clashes, or of a whole group.</summary>
+    public int Show(IReadOnlyList<string>? keys, string? group, bool sectionBox)
+    {
+        Sync();
+        List<ElementRef> elements;
+        lock (_lock)
+        {
+            IEnumerable<Clash> clashes = group is not null
+                ? _data.Clashes.Where(c => c.Group == group && c.Status != ClashStatus.Resolved)
+                : (keys ?? Array.Empty<string>()).Select(ByKey);
+            elements = clashes.SelectMany(c => new[] { new ElementRef(c.A.Document, c.A.Id), new ElementRef(c.B.Document, c.B.Id) })
+                              .Distinct().ToList();
+        }
+        if (elements.Count == 0) throw new ArgumentException("Nothing to show: give clash keys or a group with open clashes.");
+        _source.Show(elements, sectionBox);
+        return elements.Count;
+    }
+
+    // ---- rules -----------------------------------------------------------
+
+    public List<Rule> ListRules()
+    {
+        Sync();
+        lock (_lock) return _data.Rules.ToList();
+    }
+
+    /// <summary>Records a rule as a proposal. It changes nothing until a person approves it.</summary>
+    public (Rule Rule, RulePreview Preview) ProposeRule(Rule rule, string proposedBy)
+    {
+        List<string> errors = RuleEngine.Validate(rule);
+        if (errors.Count > 0) throw new ArgumentException("The rule is not valid: " + string.Join("; ", errors) + ".");
+        Sync();
+        lock (_lock)
+        {
+            if (rule.Test is not null)
+                rule.Test = (Find(rule.Test) ?? throw new KeyNotFoundException($"No test named '{rule.Test}'.")).Name;
+            rule.Id = "R" + _data.NextRuleNumber++;
+            rule.State = RuleState.Proposed;
+            rule.ProposedBy = proposedBy;
+            rule.DecidedBy = null;
+            rule.DecidedAt = null;
+            rule.CreatedAt = Clock();
+            _data.Rules.Add(rule);
+            Save();
+            return (rule, Preview(rule));
+        }
+    }
+
+    public (Rule Rule, RulePreview Preview) PreviewRule(string id)
+    {
+        Sync();
+        lock (_lock)
+        {
+            Rule rule = RuleById(id);
+            return (rule, Preview(rule));
+        }
+    }
+
+    Rule RuleById(string id) =>
+        _data.Rules.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase))
+        ?? throw new KeyNotFoundException($"No rule with id '{id}'.");
+
+    RulePreview Preview(Rule rule)
+    {
+        var preview = new RulePreview();
+        List<Rule> others = _data.Rules.Where(r => r.State == RuleState.Approved && r.Id != rule.Id).ToList();
+        var current = new List<Clash>();
+        foreach (Clash c in _data.Clashes.Where(c => c.Status != ClashStatus.Resolved && RuleEngine.Matches(rule, c)))
+        {
+            preview.Matches++;
+            current.Add(c);
+            Rule? other = RuleEngine.Winner(c, others);
+            if (other is not null && other.Severity >= rule.Severity) preview.Overridden++;
+            else preview.WouldChange++;
+            if (preview.SampleKeys.Count < 10) preview.SampleKeys.Add(c.Key);
+        }
+        preview.CurrentSeverity = BySeverity(current);
+        return preview;
+    }
+
+    /// <summary>Asks the person at the model to approve a proposed rule, then applies their answer.</summary>
+    public (Rule Rule, Decision Decision, RulePreview Preview) RequestRuleApproval(string id)
+    {
+        Sync();
+        Rule rule;
+        RulePreview preview;
+        lock (_lock)
+        {
+            rule = RuleById(id);
+            if (rule.State != RuleState.Proposed) throw new InvalidOperationException($"Rule {rule.Id} is already {rule.State}.");
+            preview = Preview(rule);
+        }
+        Decision decision = _approver.ConfirmRule(rule, preview);
+        lock (_lock)
+        {
+            if (decision == Decision.Later) return (rule, decision, preview);
+            rule.State = decision == Decision.Approved ? RuleState.Approved : RuleState.Rejected;
+            rule.DecidedBy = _approver.UserName;
+            rule.DecidedAt = Clock();
+            if (decision == Decision.Approved) Reclassify();
+            Save();
+            return (rule, decision, preview);
+        }
+    }
+
+    /// <summary>Removes a rule that is still a proposal or was rejected.</summary>
+    public void WithdrawRule(string id)
+    {
+        Sync();
+        lock (_lock)
+        {
+            Rule rule = RuleById(id);
+            if (rule.State == RuleState.Approved)
+                throw new InvalidOperationException($"Rule {rule.Id} is approved: only the person at the model can retire it.");
+            _data.Rules.Remove(rule);
+            Save();
+        }
+    }
+
+    /// <summary>Removes an approved rule. For the add-in interface, not for the assistant.</summary>
+    public void RetireRule(string id)
+    {
+        Sync();
+        lock (_lock)
+        {
+            _data.Rules.Remove(RuleById(id));
+            Reclassify();
+            Save();
+        }
+    }
+
+    void Reclassify()
+    {
+        foreach (Clash c in _data.Clashes.Where(c => c.Status != ClashStatus.Resolved)) RuleEngine.Classify(c, _data.Rules);
+    }
+
+    // ---- export ----------------------------------------------------------
+
+    /// <summary>Exports always go to a "clash-export" folder next to the register file.</summary>
+    string ExportPath(string fileName, string extension)
+    {
+        string name = Path.GetFileName(fileName.Replace('\\', '/').TrimEnd('/'));
+        foreach (char ch in Path.GetInvalidFileNameChars()) name = name.Replace(ch, '_');
+        name = Path.GetFileNameWithoutExtension(name).Trim(' ', '.');
+        if (name.Length == 0) name = "clashes";
+        string dir = Path.Combine(Path.GetDirectoryName(_path!) ?? ".", "clash-export");
+        Directory.CreateDirectory(dir);
+        return Path.Combine(dir, name + extension);
+    }
+
+    public (string Path, int Topics) ExportBcf(string fileName, ClashFilter filter, bool perGroup)
+    {
+        Sync();
+        lock (_lock)
+        {
+            string path = ExportPath(fileName, ".bcf");
+            int topics = BcfWriter.Write(path, Select(filter), perGroup, _approver.UserName, Clock());
+            return (path, topics);
+        }
+    }
+
+    public (string Path, int Rows) ExportCsv(string fileName, ClashFilter filter)
+    {
+        Sync();
+        lock (_lock)
+        {
+            string path = ExportPath(fileName, ".csv");
+            List<Clash> rows = Select(filter);
+            var sb = new StringBuilder();
+            sb.AppendLine("key;test;status;severity;rule;group;level;volumeCm3;verified;aId;aCategory;aName;aSystem;aDocument;bId;bCategory;bName;bSystem;bDocument;note;assignee;firstSeen;lastSeen");
+            foreach (Clash c in rows)
+            {
+                sb.AppendJoin(';', new[]
+                {
+                    c.Key, c.Test, c.Status.ToString(), c.Severity.ToString(), c.RuleId, c.Group, c.Level(),
+                    c.VolumeCm3.ToString("0.##", CultureInfo.InvariantCulture), c.Verified ? "yes" : "no",
+                    c.A.Id.ToString(), c.A.Category, c.A.Name, c.A.System, c.A.Document,
+                    c.B.Id.ToString(), c.B.Category, c.B.Name, c.B.System, c.B.Document,
+                    c.Note, c.Assignee, c.FirstSeen.ToString("s"), c.LastSeen.ToString("s"),
+                }.Select(Cell));
+                sb.AppendLine();
+            }
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            return (path, rows.Count);
+        }
+
+        static string Cell(string? s)
+        {
+            s ??= "";
+            // A leading = + - @ would be read as a formula by a spreadsheet.
+            if (s.Length > 0 && "=+-@".Contains(s[0])) s = "'" + s;
+            return s.IndexOfAny(new[] { ';', '"', '\n', '\r' }) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
+        }
+    }
+}

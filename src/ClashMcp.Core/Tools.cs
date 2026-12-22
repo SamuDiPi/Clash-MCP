@@ -1,0 +1,327 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace ClashMcp.Core;
+
+public sealed record ToolDef(string Name, string Description, JsonObject Schema, Func<ClashService, JsonElement, object?> Run);
+
+/// <summary>
+/// The tools an assistant can call. The MCP server publishes this list and forwards each call
+/// over the pipe; the add-in runs it here against the register. One table for both sides.
+/// </summary>
+public static class Tools
+{
+    public static readonly IReadOnlyList<ToolDef> All = Build();
+
+    public static object? Call(ClashService service, string name, JsonElement args)
+    {
+        ToolDef tool = All.FirstOrDefault(t => t.Name == name) ?? throw new KeyNotFoundException($"Unknown tool '{name}'.");
+        return tool.Run(service, args);
+    }
+
+    static List<ToolDef> Build()
+    {
+        JsonObject filter = Props(
+            ("test", Str("Only clashes of this test.")),
+            ("status", StrList("Any of New, Active, Resolved, Approved. Default: everything except Resolved.")),
+            ("severity", StrList("Any of Critical, Major, Minor, Negligible, Unclassified. Unclassified means no approved rule covers the clash.")),
+            ("group", Str("Only clashes of this group (the key from list_groups by element).")),
+            ("level", Str("Only clashes on this level.")),
+            ("rule", Str("Only clashes classified by this rule id.")));
+
+        JsonObject condition = new()
+        {
+            ["type"] = "object",
+            ["properties"] = Props(
+                ("side", Str("a, b or any (default). Conditions on a and b must hold for the two different elements, in either order.")),
+                ("field", Str("category, name, level, system, sizeMm, document, param:<parameter name> for an element; volumeCm3, verified, clashLevel for the clash.")),
+                ("op", Str("eq, neq, contains, in (values separated by ;), lt, lte, gt, gte, exists, missing. Missing data satisfies only 'missing'.")),
+                ("value", Str("The value to compare with. Not needed for exists and missing."))),
+            ["required"] = new JsonArray("field", "op"),
+        };
+
+        return new List<ToolDef>
+        {
+            new("model_info",
+                "The open model: title, levels, linked models, categories with element counts, and the state of its clash register. Start here.",
+                Schema(new JsonObject()),
+                (s, a) => s.ModelStatus()),
+
+            new("list_tests", "The saved interference tests of the open model.", Schema(new JsonObject()),
+                (s, a) => s.ListTests()),
+
+            new("save_test",
+                "Creates or replaces a saved test: every element of categoriesA is checked against every element of categoriesB. Keep tests narrow (one pair of disciplines, one level): a whole building in one test is slow and blocks the modelling program while it runs.",
+                Schema(Props(
+                    ("name", Str("Name of the test.")),
+                    ("categoriesA", StrList("Category names as model_info lists them.")),
+                    ("categoriesB", StrList("Category names as model_info lists them.")),
+                    ("level", Str("Limits the test to one level. Omit for all levels.")),
+                    ("minVolumeCm3", Num("Tolerance: overlaps smaller than this are ignored as contact noise. Default 1.")),
+                    ("includeLinks", Bool("Also check elements of linked models. Default true."))),
+                    "name", "categoriesA", "categoriesB"),
+                (s, a) => s.SaveTest(new TestDefinition
+                {
+                    Name = a.Str("name") ?? "",
+                    CategoriesA = a.List("categoriesA"),
+                    CategoriesB = a.List("categoriesB"),
+                    Level = a.Str("level"),
+                    MinVolumeCm3 = a.Number("minVolumeCm3") ?? 1.0,
+                    IncludeLinks = a.Flag("includeLinks") ?? true,
+                })),
+
+            new("delete_test", "Deletes a saved test and the clashes it recorded.",
+                Schema(Props(("name", Str("Name of the test."))), "name"),
+                (s, a) => new { deletedClashes = s.DeleteTest(a.Str("name") ?? "") }),
+
+            new("run_test",
+                "Runs a saved test and updates the register: clashes found again keep their state and notes, clashes no longer found become Resolved, resolved ones that come back are reopened. If the search is still going after the wait, the answer has running=true: call run_status until it ends.",
+                Schema(Props(("name", Str("Name of the test.")), ("waitSeconds", Num("How long to wait for the result. Default 40."))), "name"),
+                (s, a) => s.RunTest(a.Str("name") ?? "", a.Number("waitSeconds") ?? 40)),
+
+            new("run_status", "Progress or result of the test started with run_test.",
+                Schema(Props(("waitSeconds", Num("How long to wait for the result. Default 40.")))),
+                (s, a) => s.RunStatus(a.Number("waitSeconds") ?? 40)),
+
+            new("list_groups",
+                "Clashes grouped, most severe first. Use it before list_clashes: a thousand clashes are usually a few dozen problems. by=element puts each clash under the element that clashes the most (one pipe through forty joists is one group).",
+                Schema(With(filter, ("by", Str("element (default), system, level, rule, severity or categories.")))),
+                (s, a) => s.Groups(Filter(a), a.Str("by") ?? "element")),
+
+            new("list_clashes",
+                "Clashes of the register in compact form, most severe first, in pages. Each has a stable key, state, severity and the rule that set it.",
+                Schema(With(filter, ("offset", Num("First row, from 0.")), ("limit", Num("Rows per page, default 50, at most 200.")))),
+                (s, a) =>
+                {
+                    List<Clash> all = s.Query(Filter(a));
+                    int offset = Math.Max(0, (int)(a.Number("offset") ?? 0));
+                    int limit = Math.Clamp((int)(a.Number("limit") ?? 50), 1, 200);
+                    return new { total = all.Count, offset, clashes = all.Skip(offset).Take(limit).Select(Brief).ToList() };
+                }),
+
+            new("get_clash", "One clash in full, with the parameters recorded for both elements.",
+                Schema(Props(("key", Str("Key of the clash."))), "key"),
+                (s, a) => s.GetClash(a.Str("key") ?? "")),
+
+            new("get_element", "Current data of one element read from the model, with all its parameters.",
+                Schema(Props(("id", Num("Element id.")), ("document", Str("Name of the linked model. Omit for the host model."))), "id"),
+                (s, a) => s.GetElement(new ElementRef(a.Str("document") ?? "", (long)(a.Number("id") ?? 0)))),
+
+            new("show_clash",
+                "Selects the elements of the given clashes, or of a whole group, and frames them in a 3D view of the modelling program so the user can look at them.",
+                Schema(Props(
+                    ("keys", StrList("Keys of the clashes to show.")),
+                    ("group", Str("Or: a group key, to show all its open clashes.")),
+                    ("sectionBox", Bool("Cut the view around the elements. Default true.")))),
+                (s, a) => new { elementsShown = s.Show(a.List("keys"), a.Str("group"), a.Flag("sectionBox") ?? true) }),
+
+            new("update_clashes",
+                "Sets note or assignee on clashes, or changes their state. Setting status=Approved (the clash is accepted as it is) opens a confirmation for the user in the modelling program and applies only if they agree; status=Active reopens an accepted clash.",
+                Schema(Props(
+                    ("keys", StrList("Keys of the clashes.")),
+                    ("status", Str("Approved or Active.")),
+                    ("note", Str("Note to record. Empty string clears it.")),
+                    ("assignee", Str("Who must fix it. Empty string clears it."))),
+                    "keys"),
+                (s, a) =>
+                {
+                    ClashStatus? status = a.Str("status") is string text ? ParseEnum<ClashStatus>(text) : null;
+                    (int changed, Decision? decision) = s.UpdateClashes(a.List("keys"), status, a.Str("note"), a.Str("assignee"));
+                    return new { changed, userDecision = decision?.ToString() };
+                }),
+
+            new("list_rules", "The classification rules of the model: approved (applied by the engine), proposed (waiting for the user) and rejected, each with its reason and author.",
+                Schema(new JsonObject()),
+                (s, a) => s.ListRules()),
+
+            new("propose_rule",
+                "Proposes a rule that gives a severity to every clash matching its conditions. A proposal changes nothing: it is recorded with its reason and returned with a preview of what it would affect. Propose a rule when several unclassified clashes share a cause the user would judge the same way; state the engineering reason, because the user approves the reason, not the syntax. When several approved rules match a clash, the most severe wins.",
+                Schema(Props(
+                    ("name", Str("Short name of the rule.")),
+                    ("reason", Str("Why these clashes deserve this severity. Mandatory.")),
+                    ("severity", Str("Critical, Major, Minor or Negligible.")),
+                    ("conditions", new JsonObject { ["type"] = "array", ["items"] = condition, ["description"] = "All must hold." }),
+                    ("test", Str("Limits the rule to one test. Omit to apply it to all."))),
+                    "name", "reason", "severity", "conditions"),
+                (s, a) =>
+                {
+                    var rule = new Rule
+                    {
+                        Name = a.Str("name") ?? "",
+                        Reason = a.Str("reason") ?? "",
+                        Severity = ParseEnum<Severity>(a.Str("severity") ?? ""),
+                        Test = a.Str("test"),
+                        Conditions = a.TryGetProperty("conditions", out JsonElement list) && list.ValueKind == JsonValueKind.Array
+                            ? list.EnumerateArray().Select(c => new Condition
+                            {
+                                Side = (c.Str("side") ?? "any").ToLowerInvariant(),
+                                Field = c.Str("field") ?? "",
+                                Op = (c.Str("op") ?? "").ToLowerInvariant(),
+                                Value = c.Str("value"),
+                            }).ToList()
+                            : new List<Condition>(),
+                    };
+                    (Rule saved, RulePreview preview) = s.ProposeRule(rule, "assistant");
+                    return new { rule = saved, preview };
+                }),
+
+            new("preview_rule", "What a rule would affect now: how many open clashes match, how many would take its severity, how many keep a more severe rule.",
+                Schema(Props(("id", Str("Rule id, like R3."))), "id"),
+                (s, a) =>
+                {
+                    (Rule rule, RulePreview preview) = s.PreviewRule(a.Str("id") ?? "");
+                    return new { rule, preview };
+                }),
+
+            new("request_rule_approval",
+                "Shows a proposed rule to the user in the modelling program, with its reason and preview, and waits for their answer. Only an approved rule is applied. Call it after explaining the rule to the user in the conversation.",
+                Schema(Props(("id", Str("Rule id, like R3."))), "id"),
+                (s, a) =>
+                {
+                    (Rule rule, Decision decision, RulePreview preview) = s.RequestRuleApproval(a.Str("id") ?? "");
+                    return new { userDecision = decision.ToString(), rule, preview };
+                }),
+
+            new("withdraw_rule", "Removes a rule that is still a proposal or was rejected. Approved rules can be retired only by the user.",
+                Schema(Props(("id", Str("Rule id, like R3."))), "id"),
+                (s, a) => { s.WithdrawRule(a.Str("id") ?? ""); return new { withdrawn = true }; }),
+
+            new("export_bcf",
+                "Exports the filtered clashes as a BCF 2.1 file to send to other designers. The file goes in the clash-export folder next to the register.",
+                Schema(With(filter,
+                    ("fileName", Str("File name without folder.")),
+                    ("perGroup", Bool("One issue per group instead of one per clash. Default true."))), "fileName"),
+                (s, a) =>
+                {
+                    (string path, int topics) = s.ExportBcf(a.Str("fileName") ?? "", Filter(a), a.Flag("perGroup") ?? true);
+                    return new { path, topics };
+                }),
+
+            new("export_csv", "Exports the filtered clashes as a table (CSV, semicolon separated) in the clash-export folder next to the register.",
+                Schema(With(filter, ("fileName", Str("File name without folder."))), "fileName"),
+                (s, a) =>
+                {
+                    (string path, int rows) = s.ExportCsv(a.Str("fileName") ?? "", Filter(a));
+                    return new { path, rows };
+                }),
+        };
+    }
+
+    // ---- shapes ----------------------------------------------------------
+
+    static object Brief(Clash c) => new
+    {
+        key = c.Key,
+        test = c.Test,
+        status = c.Status.ToString(),
+        severity = c.Severity.ToString(),
+        rule = c.RuleId,
+        group = c.Group,
+        level = c.Level(),
+        volumeCm3 = Math.Round(c.VolumeCm3, 1),
+        notVerified = c.Verified ? (bool?)null : true,
+        a = Brief(c.A),
+        b = Brief(c.B),
+        note = c.Note,
+        assignee = c.Assignee,
+    };
+
+    static object Brief(ElementInfo e) => new
+    {
+        id = e.Id,
+        category = e.Category,
+        name = e.Name,
+        system = e.System,
+        sizeMm = e.SizeMm,
+        document = e.Document.Length == 0 ? null : e.Document,
+    };
+
+    static ClashFilter Filter(JsonElement a) => new()
+    {
+        Test = a.Str("test"),
+        Statuses = a.List("status").Select(ParseEnum<ClashStatus>).ToList(),
+        Severities = a.List("severity").Select(ParseEnum<Severity>).ToList(),
+        Group = a.Str("group"),
+        Level = a.Str("level"),
+        Rule = a.Str("rule"),
+    };
+
+    static T ParseEnum<T>(string text) where T : struct, Enum =>
+        Enum.TryParse(text, ignoreCase: true, out T value) && Enum.IsDefined(value)
+            ? value
+            : throw new ArgumentException($"'{text}' is not one of {string.Join(", ", Enum.GetNames<T>())}.");
+
+    // ---- schema helpers --------------------------------------------------
+
+    static JsonObject Str(string description) => new() { ["type"] = "string", ["description"] = description };
+    static JsonObject Num(string description) => new() { ["type"] = "number", ["description"] = description };
+    static JsonObject Bool(string description) => new() { ["type"] = "boolean", ["description"] = description };
+    static JsonObject StrList(string description) => new()
+    {
+        ["type"] = "array",
+        ["items"] = new JsonObject { ["type"] = "string" },
+        ["description"] = description,
+    };
+
+    static JsonObject Props(params (string Name, JsonObject Schema)[] items)
+    {
+        var props = new JsonObject();
+        foreach ((string name, JsonObject schema) in items) props[name] = schema;
+        return props;
+    }
+
+    static JsonObject With(JsonObject props, params (string Name, JsonObject Schema)[] more)
+    {
+        var copy = (JsonObject)props.DeepClone();
+        foreach ((string name, JsonObject schema) in more) copy[name] = schema;
+        return copy;
+    }
+
+    static JsonObject Schema(JsonObject props, params string[] required)
+    {
+        var schema = new JsonObject { ["type"] = "object", ["properties"] = props.Parent is null ? props : props.DeepClone() };
+        if (required.Length > 0) schema["required"] = new JsonArray(required.Select(r => (JsonNode)r).ToArray());
+        return schema;
+    }
+}
+
+/// <summary>Lenient reading of tool arguments: a missing or null argument is simply absent.</summary>
+public static class JsonArgs
+{
+    static bool Get(JsonElement e, string name, out JsonElement value)
+    {
+        value = default;
+        return e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out value) && value.ValueKind != JsonValueKind.Null;
+    }
+
+    public static string? Str(this JsonElement e, string name) =>
+        Get(e, name, out JsonElement v) ? (v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText()) : null;
+
+    public static double? Number(this JsonElement e, string name)
+    {
+        if (!Get(e, name, out JsonElement v)) return null;
+        if (v.ValueKind == JsonValueKind.Number) return v.GetDouble();
+        if (v.ValueKind == JsonValueKind.String && double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double d)) return d;
+        throw new ArgumentException($"'{name}' must be a number.");
+    }
+
+    public static bool? Flag(this JsonElement e, string name)
+    {
+        if (!Get(e, name, out JsonElement v)) return null;
+        return v.ValueKind switch
+        {
+            JsonValueKind.True => true,
+            JsonValueKind.False => false,
+            _ => throw new ArgumentException($"'{name}' must be true or false."),
+        };
+    }
+
+    public static List<string> List(this JsonElement e, string name)
+    {
+        if (!Get(e, name, out JsonElement v)) return new List<string>();
+        if (v.ValueKind == JsonValueKind.String) return new List<string> { v.GetString()! };
+        if (v.ValueKind != JsonValueKind.Array) throw new ArgumentException($"'{name}' must be a list.");
+        return v.EnumerateArray().Select(x => x.ValueKind == JsonValueKind.String ? x.GetString()! : x.GetRawText()).ToList();
+    }
+}
