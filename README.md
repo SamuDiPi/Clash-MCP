@@ -23,34 +23,45 @@ Versione 0.3.0-beta.1, in sviluppo.
 
 Il componente è stato scritto su un computer senza Revit. È stato controllato dal compilatore solo contro un'imitazione dell'API scritta a memoria, che non fa parte di questa repo. La prima compilazione vera e tutte le prove sono ancora da fare.
 
-Senza il componente il server parte e risponde, ma ogni strumento dice che il registro non è raggiungibile.
+Senza il componente l'estensione parte e risponde, ma ogni strumento dice che il registro non è raggiungibile.
 
 ## Installare
 
-Ci sono due strade. Tutte e due si fanno sul computer dove è installato Revit 2025, con Revit chiuso, e riguardano solo l'utente corrente.
+Clash-MCP è fatto di due pezzi, che si installano insieme:
+
+- un **componente per Revit 2025**, che tiene il registro e fa la ricerca;
+- un'**estensione di Claude Desktop**, il file `Clash-MCP.mcpb`, che collega Claude al componente.
+
+Non serve una chiave API: basta Claude Desktop con il proprio accesso, sullo stesso computer di Revit. L'installazione riguarda solo l'utente corrente e non chiede diritti di amministratore.
 
 ### Dal pacchetto pronto
 
-Chi ha ricevuto il file `Clash-MCP-<versione>.zip` lo estrae in una cartella e fa doppio clic su `Installa.cmd`. Non c'è niente da compilare e non serve installare altro. Le istruzioni sono nel file `LEGGIMI.txt` dentro il pacchetto.
+Chi ha ricevuto il file `Clash-MCP-<versione>.zip`:
+
+1. Estrae tutto in una cartella.
+2. Con Revit chiuso, fa doppio clic su `Installa.cmd`.
+3. Conferma in Claude Desktop l'installazione dell'estensione, che si apre da sola alla fine.
+
+Non c'è niente da compilare e non serve installare altro. Le istruzioni sono nel file `LEGGIMI.txt` dentro il pacchetto.
 
 Il pacchetto pronto non si scarica ancora da questa pagina: per ora lo crea chi ha i sorgenti e un computer con Revit, come spiegato più sotto.
 
 ### Dai sorgenti
 
 1. Scarica questa repo (pulsante Code, Download ZIP) ed estrai tutto in una cartella.
-2. Fai doppio clic su `Installa.cmd`.
+2. Con Revit chiuso, fai doppio clic su `Installa.cmd`.
 
-Il file fa tre cose, senza diritti di amministratore:
+Il file fa tre cose:
 
-- crea il server MCP come programma unico in `%LOCALAPPDATA%\Clash-MCP`;
+- compila il server e lo chiude nel file `Clash-MCP.mcpb`, accanto a sé;
 - compila il componente con le librerie del Revit installato e lo copia tra i componenti aggiuntivi dell'utente;
-- aggiunge il server alla configurazione di Claude Desktop, dopo averne salvato una copia.
+- apre `Clash-MCP.mcpb`, così Claude Desktop chiede se installare l'estensione.
 
 Se manca l'SDK .NET 8 di Microsoft lo installa con winget. Se la compilazione fallisce, gli errori restano nel file `installa-errori.txt` accanto a `Installa.cmd`.
 
 Al primo avvio Revit chiede se caricare il componente, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
 
-Chi preferisce la riga di comando può usare `dotnet build src/ClashMcp.Revit -p:Deploy=true` per il solo componente.
+Se l'estensione non si apre da sola, in Claude Desktop si va in Impostazioni, Estensioni, e si trascina lì il file `Clash-MCP.mcpb`. Dalla stessa pagina si spegne e si toglie.
 
 ### Creare il pacchetto pronto
 
@@ -60,19 +71,15 @@ Il componente si compila solo dove ci sono le librerie di Revit, quindi il pacch
 2. Con Revit chiuso, fai doppio clic su `Crea-pacchetto.cmd`. Installa tutto su quel computer, come `Installa.cmd`, e in più crea accanto a sé `Clash-MCP-<versione>.zip`.
 3. Apri Revit e premi Autoprova. Solo se è superata il pacchetto va dato ad altri.
 
-Dentro il pacchetto ci sono i programmi compilati, l'installatore, la licenza e le istruzioni. Le librerie di Revit non ci sono: il componente usa quelle del Revit di chi lo installa. I programmi non sono firmati, e Windows o Revit possono mostrare un avviso.
+Dentro il pacchetto ci sono l'estensione, il componente compilato, l'installatore, la licenza e le istruzioni. Le librerie di Revit non ci sono: il componente usa quelle del Revit di chi lo installa. I programmi non sono firmati, e Windows o Revit possono mostrare un avviso.
 
-### In alternativa: come estensione di Claude Desktop
+### Cosa non è ancora stato provato
 
-`Installa-estensione.cmd` fa le stesse cose, ma non tocca la configurazione di Claude Desktop: crea accanto a sé il file `Clash-MCP.mcpb`. Con un doppio clic su quel file Claude Desktop chiede se installarlo, e poi lo elenca tra le estensioni, dove si può spegnere e togliere.
-
-Va usato uno solo dei due modi. Se `Installa.cmd` era già stato eseguito, prima va tolta la voce `clash` dalla configurazione, altrimenti il server compare due volte.
-
-Il pacchetto è stato creato e aperto come archivio, e il programma al suo interno risponde. Non è mai stato installato in Claude Desktop, e il manifesto non è stato controllato con lo strumento ufficiale del formato.
+L'estensione è stata creata e aperta come archivio, e il programma al suo interno risponde. Non è mai stata installata in Claude Desktop, e il suo manifesto non è stato controllato con lo strumento ufficiale del formato.
 
 ## Da dove si comincia
 
-Chi apre Claude con il connettore non deve sapere niente. Con un modello aperto in Revit basta scrivere **«Da dove comincio?»**.
+Chi apre Claude con l'estensione installata non deve sapere niente. Con un modello aperto in Revit basta scrivere **«Da dove comincio?»**.
 
 - Claude legge lo stato del registro e risponde con le due o tre cose utili da fare in quel momento, ognuna con il motivo e la frase da scrivere per farla.
 - I suggerimenti cambiano con lo stato: senza test propone il primo controllo, con lanci vecchi di una settimana propone di rilanciarli, con interferenze senza gravità propone di classificarle, e così via.
@@ -81,7 +88,7 @@ Chi apre Claude con il connettore non deve sapere niente. Con un modello aperto 
 
 ## Comandi pronti
 
-Il server pubblica alcune richieste già scritte. In Claude Desktop compaiono nel menu del segno più, sotto il nome del server, e servono a chi non sa cosa chiedere.
+L'estensione pubblica alcune richieste già scritte. In Claude Desktop compaiono nel menu del segno più, sotto il nome dell'estensione, e servono a chi non sa cosa chiedere.
 
 | Comando | Cosa fa |
 |---|---|
@@ -103,7 +110,7 @@ Il componente tiene un diario in `%LOCALAPPDATA%\Clash-MCP\log\clash-mcp.log`. I
 - Non registra gli argomenti delle operazioni né i loro risultati, quindi non contiene i dati degli elementi del modello. Contiene i nomi dati ai test e può contenere percorsi di file: conviene dargli un'occhiata prima di mandarlo.
 - Resta sul computer. Oltre il megabyte ricomincia, tenendo una copia del precedente.
 
-Il server e il componente si scambiano la versione a ogni chiamata. Se uno dei due è rimasto indietro dopo un aggiornamento, l'assistente dice di ripetere l'installazione invece di dare un errore oscuro.
+Il server e il componente si scambiano la versione a ogni chiamata. Se uno dei due è rimasto indietro dopo un aggiornamento, l'assistente dice di ripetere l'installazione invece di dare un errore oscuro. Il diario resta nella sua cartella anche se si toglie l'estensione.
 
 ## Autoprova
 
@@ -186,20 +193,6 @@ dotnet test
 ```
 
 A ogni modifica su GitHub le stesse prove vengono lanciate da sole (`.github/workflows/prove.yml`). Il componente per Revit resta fuori, perché lì le librerie di Revit non ci sono.
-
-## Collegare un assistente
-
-`Installa.cmd` collega già Claude Desktop. A mano, nel file di configurazione dei server MCP:
-
-```json
-{
-  "mcpServers": {
-    "clash": {
-      "command": "C:/Users/nome/AppData/Local/Clash-MCP/ClashMcp.Server.exe"
-    }
-  }
-}
-```
 
 ## Riservatezza
 

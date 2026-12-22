@@ -19,11 +19,15 @@ INSTALLARE
 1. Estrai tutto il contenuto di questo archivio in una cartella.
 2. Chiudi Revit.
 3. Fai doppio clic su Installa.cmd.
-4. Apri Revit 2025. Alla domanda sul componente Clash-MCP scegli "Carica sempre".
-5. Apri un modello piccolo. Nella scheda Componenti aggiuntivi c'è il pannello Clash-MCP:
+4. Alla fine si apre Claude Desktop e chiede se installare l'estensione Clash-MCP: conferma.
+   Se non si apre, in Claude Desktop vai in Impostazioni, Estensioni, e trascina lì il file
+   Clash-MCP.mcpb che trovi in questa cartella.
+5. Apri Revit 2025. Alla domanda sul componente Clash-MCP scegli "Carica sempre".
+6. Apri un modello piccolo. Nella scheda Componenti aggiuntivi c'è il pannello Clash-MCP:
    premi Autoprova. Deve dire "Autoprova superata".
-6. Chiudi del tutto Claude Desktop, anche dall'icona vicino all'orologio, e riaprilo.
 7. Con il modello aperto in Revit, scrivi a Claude: Da dove comincio?
+
+Non serve una chiave API: basta il tuo accesso a Claude Desktop.
 
 L'installazione riguarda solo il tuo utente e non chiede diritti di amministratore.
 Windows può mostrare un avviso perché i programmi non sono firmati.
@@ -53,10 +57,8 @@ TOGLIERLO
 
 - Cancella il file ClashMcp.addin e la cartella ClashMcp da
   %APPDATA%\Autodesk\Revit\Addins\2025
-- Cancella la cartella %LOCALAPPDATA%\Clash-MCP
-- In Claude Desktop, Impostazioni, Sviluppatore, Modifica configurazione: togli la voce "clash".
-  La configurazione di prima dell'installazione è nel file accanto, che finisce in
-  .prima-di-clash-mcp
+- In Claude Desktop, Impostazioni, Estensioni: togli Clash-MCP.
+- Cancella la cartella %LOCALAPPDATA%\Clash-MCP, dove sta il diario.
 
 
 Licenza MIT, vedi LICENSE.txt. Sorgenti: https://github.com/SamuDiPi/Clash-MCP
