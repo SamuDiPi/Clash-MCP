@@ -67,6 +67,31 @@ public sealed class RevitApprover : IApprover
         return Ask("Escludere questa geometria dalla ricerca?", text.ToString(), "Escludi", "Respingi");
     }
 
+    public Decision ConfirmBuriedSettings(BuriedSettings s)
+    {
+        static string Net(string n) => n.Trim() == "*" ? "tutte le reti" : "«" + n + "»";
+        var text = new StringBuilder();
+        text.AppendLine("Tratti interrati: " + string.Join(", ", s.Categories)
+            + (string.IsNullOrWhiteSpace(s.FilterParameter) ? "" : $", solo dove «{s.FilterParameter}» contiene «{s.FilterContains}»")
+            + (s.Level is null ? "" : $", livello {s.Level}"));
+        text.AppendLine($"Le reti si distinguono dal parametro «{s.NetworkParameter}». Modelli collegati: {(s.IncludeLinks ? "sì" : "no")}.");
+        text.AppendLine();
+        text.AppendLine("DISTANZE TRA RETI" + (s.Distances.Count == 0 ? ": non controllate" : ""));
+        foreach (NetworkDistance d in s.Distances)
+            text.AppendLine($"  • {Net(d.A)} / {Net(d.B)}: incrocio {(d.CrossingMm is double c ? $"{c:0} mm" : "non controllato")}, parallelismo {(d.ParallelMm is double p ? $"{p:0} mm" : "non controllato")}");
+        text.AppendLine("PROFONDITÀ MINIMA" + (s.MinCoverMm.Count == 0 ? ": non controllata" : s.Ground == "elevation" ? $", dal terreno a quota {s.GroundElevationMm:0} mm" : ", dal terreno modellato sopra il tubo"));
+        foreach (NetworkLimit l in s.MinCoverMm) text.AppendLine($"  • {Net(l.Network)}: {l.Value:0} mm");
+        text.AppendLine("PENDENZA MINIMA" + (s.MinSlopePercent.Count == 0 ? ": non controllata" : ""));
+        foreach (NetworkLimit l in s.MinSlopePercent) text.AppendLine($"  • {Net(l.Network)}: {l.Value:0.##} %");
+        text.AppendLine("TRATTE TRA POZZETTI" + (s.MaxPullLengthM is null && s.MaxBends is null ? ": non controllate" : ""));
+        if (s.MaxPullLengthM is double m) text.AppendLine($"  • lunghezza massima: {m:0.#} m");
+        if (s.MaxBends is int b) text.AppendLine($"  • curve al massimo: {b}");
+        if (s.MaxPullLengthM is not null || s.MaxBends is not null) text.AppendLine($"  • pozzetti: famiglie con «{s.ChamberNameContains}» nel nome");
+        text.AppendLine();
+        text.AppendLine("Questi valori li hai dati tu: il programma non ne propone. Controlla che siano quelli del progetto.");
+        return Ask("Salvare questi limiti per le reti interrate?", text.ToString(), "Salva", "Non salvare");
+    }
+
     public Decision ConfirmBypass(BypassOutcome o)
     {
         string what = o.Kind == "conduit" ? "Tubo protettivo" : "Passerella";

@@ -973,6 +973,94 @@ public sealed class ClashService
         return outcome;
     }
 
+    // ---- buried networks ----------------------------------------------
+
+    List<BuriedFinding> _buriedLast = new();
+
+    public BuriedSettings? GetBuriedSettings()
+    {
+        Sync();
+        lock (_lock) return _data.Buried;
+    }
+
+    /// <summary>Saves the limits for buried networks, if the person at the model agrees with them.</summary>
+    public (BuriedSettings Settings, string Decision, bool Saved) SetBuriedSettings(BuriedSettings settings)
+    {
+        List<string> errors = settings.Validate();
+        if (errors.Count > 0) throw new ArgumentException("The settings are not valid: " + string.Join("; ", errors) + ".");
+        Sync();
+        Decision decision = _approver.ConfirmBuriedSettings(settings);
+        if (decision != Decision.Approved) return (settings, decision.ToString(), false);
+        settings.ApprovedBy = _approver.UserName;
+        settings.ApprovedAt = DateTime.UtcNow;
+        lock (_lock)
+        {
+            _data.Buried = settings;
+            Save();
+        }
+        return (settings, decision.ToString(), true);
+    }
+
+    /// <summary>Checks the buried networks against the approved limits. Nothing changes in the model.</summary>
+    public BuriedReport CheckBuried(string? kind = null, int limit = 50)
+    {
+        Sync();
+        BuriedSettings settings;
+        lock (_lock)
+            settings = _data.Buried ?? throw new InvalidOperationException(
+                "No limits are set for buried networks. Ask the user which categories are buried, how the networks are told apart, and the limits they want checked (distances, depth, slopes, stretches between chambers); then save them with set_buried_settings. Do not propose values yourself.");
+        BuriedModel model = _source.ReadBuried(settings);
+        var report = new BuriedReport
+        {
+            At = DateTime.UtcNow, Runs = model.Runs.Count, Chambers = model.Chambers.Count,
+            Networks = model.Runs.Select(r => r.Network).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
+            Warnings = model.Warnings.ToList(),
+        };
+        List<BuriedFinding> findings = BuriedEngine.Check(model, settings, report.Skipped);
+        if (model.Runs.Count == 0)
+            report.Warnings.Add("No buried piece was found with these settings: check the categories and the filter.");
+        int noGround = settings.MinCoverMm.Count == 0 ? 0 : model.Runs.Count(r => r.CoverMm is null);
+        if (noGround > 0)
+            report.Warnings.Add($"{noGround} pieces have no ground above them in the model, so their depth could not be measured.");
+        if (settings.MaxPullLengthM is not null || settings.MaxBends is not null)
+        {
+            if (model.Chambers.Count == 0) report.Warnings.Add("No chamber was found: stretches were measured from end to end of each line.");
+        }
+        lock (_lock)
+        {
+            HashSet<string> then = _data.BuriedKeys.ToHashSet(), now = findings.Select(f => f.Key).ToHashSet();
+            if (_data.BuriedCheckedAt is not null)
+            {
+                foreach (BuriedFinding f in findings) f.New = !then.Contains(f.Key);
+                report.New = findings.Count(f => f.New);
+                report.Gone = then.Count(k => !now.Contains(k));
+            }
+            _data.BuriedKeys = now.OrderBy(k => k, StringComparer.Ordinal).ToList();
+            _data.BuriedCheckedAt = report.At;
+            Save();
+            _buriedLast = findings;
+        }
+        report.Total = findings.Count;
+        report.ByKind = findings.GroupBy(f => f.Kind).ToDictionary(g => g.Key, g => g.Count());
+        report.Findings = findings.Where(f => kind is null || f.Kind == kind).Take(Math.Clamp(limit, 1, 500)).ToList();
+        return report;
+    }
+
+    /// <summary>Shows the elements of a finding of the last check of the buried networks.</summary>
+    public (int Elements, ViewImage? Image) ShowBuried(string key, bool sectionBox, bool image = false)
+    {
+        Sync();
+        List<ElementRef> elements;
+        lock (_lock)
+        {
+            BuriedFinding finding = _buriedLast.FirstOrDefault(f => f.Key == key)
+                ?? throw new KeyNotFoundException("No finding with this key in the last check of the buried networks. Run check_buried again.");
+            elements = finding.Elements.Select(e => new ElementRef(e.Document, e.Id)).ToList();
+        }
+        ViewImage? picture = _source.Show(elements, sectionBox, image ? ImageKind.Jpeg : ImageKind.None);
+        return (elements.Count, picture);
+    }
+
     // ---- non-physical geometry -----------------------------------------
 
     /// <summary>The parts of the geometry of the given categories, each with the exclusion that names it.</summary>

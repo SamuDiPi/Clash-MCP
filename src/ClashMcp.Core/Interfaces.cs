@@ -66,6 +66,12 @@ public interface IModelSource
     /// </summary>
     BypassResult Bypass(BypassRequest request);
 
+    /// <summary>
+    /// The buried straight pieces chosen by the settings, with their network, their size, the depth of
+    /// their top below the ground and what each end is joined to; and the chambers.
+    /// </summary>
+    BuriedModel ReadBuried(BuriedSettings settings);
+
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
 
@@ -114,4 +120,5 @@ public interface IApprover
     Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);
     Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
     Decision ConfirmBypass(BypassOutcome outcome);
+    Decision ConfirmBuriedSettings(BuriedSettings settings);
 }

@@ -97,6 +97,10 @@ sealed class FakeSource : IModelSource
         return new BypassResult { Segments = { 901, 902, 903, 904 }, Fittings = { 911, 912, 913, 914 }, Copied = { "Workset", "Impianto" }, NotCopied = { "Coperchio → 911" } };
     }
 
+    public BuriedModel Buried = new();
+    public BuriedSettings? LastBuried;
+    public BuriedModel ReadBuried(BuriedSettings settings) { LastBuried = settings; return Buried; }
+
     public EditStatus EditState(IReadOnlyList<ElementRef> elements) => Edit;
 
     public void Move(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm)
@@ -125,6 +129,7 @@ sealed class FakeApprover : IApprover
     public int LastAffected;
     public MoveOutcome? LastMove;
     public BypassOutcome? LastJump;
+    public Decision ConfirmBuriedSettings(BuriedSettings settings) { Asked++; return Answer; }
     public Decision ConfirmBypass(BypassOutcome outcome) { Asked++; LastJump = outcome; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }

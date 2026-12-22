@@ -1056,6 +1056,197 @@ public sealed class RevitModelSource : IModelSource
         }
     }
 
+    // ---- buried networks -------------------------------------------------
+
+    /// <summary>The text of a parameter of the element or of its type, by name.</summary>
+    static string? ParamText(Document doc, Element e, string name)
+    {
+        foreach (Element? holder in new[] { e, doc.GetElement(e.GetTypeId()) })
+        {
+            Parameter? p = holder?.LookupParameter(name);
+            if (p is null || !p.HasValue) continue;
+            string? text = p.StorageType == StorageType.String ? p.AsString() : p.AsValueString();
+            if (!string.IsNullOrWhiteSpace(text)) return text.Trim();
+        }
+        return null;
+    }
+
+    static bool JoinedTo(Connector connector, Element element)
+    {
+        foreach (Connector other in connector.AllRefs)
+            if (other.Owner is Element owner && owner.Id.Value == element.Id.Value) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// The straight piece joined to this end, going through fittings that only bend or couple.
+    /// Null at a junction, a device or a free end.
+    /// </summary>
+    static Element? NextRun(Element run, XYZ end)
+    {
+        try
+        {
+            Connector? leaving = EndConnectors(run).FirstOrDefault(c => c.Origin.DistanceTo(end) < JoinedWithin);
+            Element from = run;
+            for (int step = 0; step < 6 && leaving is not null; step++)
+            {
+                Element? other = null;
+                foreach (Connector c in leaving.AllRefs)
+                    if (c.ConnectorType == ConnectorType.End && c.Owner is Element owner && owner.Id.Value != from.Id.Value && owner is MEPCurve or FamilyInstance)
+                    {
+                        other = c.Owner;
+                        break;
+                    }
+                if (other is null) return null;
+                if (other is MEPCurve) return other;
+                if (!IsRunPiece(other)) return null;
+                List<Connector> ends = EndConnectors(other).ToList();
+                if (ends.Count != 2) return null;
+                Element cameFrom = from;
+                leaving = ends.FirstOrDefault(c => !JoinedTo(c, cameFrom));
+                from = other;
+            }
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            // An element that cannot say what it is joined to ends the line there.
+        }
+        return null;
+    }
+
+    static readonly string[] GroundCodes = { "OST_Toposolid", "OST_Topography", "OST_Floors" };
+
+    /// <summary>Looks straight up from a point for the ground, and says how far it is, in feet.</summary>
+    sealed class GroundFinder
+    {
+        readonly Document _doc;
+        readonly ReferenceIntersector _rays;
+        readonly HashSet<string> _names;
+
+        GroundFinder(Document doc, ReferenceIntersector rays, HashSet<string> names) { _doc = doc; _rays = rays; _names = names; }
+
+        public static GroundFinder? For(Document doc, BuriedSettings settings, List<string> warnings)
+        {
+            HashSet<string> names = NameSet(settings.GroundCategories.Count > 0 ? settings.GroundCategories : GroundCodes);
+            // Rays see what a 3D view shows: one without a cut, and not the view of the register, which is cut.
+            View3D? view = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>()
+                .Where(v => !v.IsTemplate).OrderBy(v => v.IsSectionBoxActive ? 1 : 0).ThenBy(v => v.Name == ViewName ? 1 : 0).FirstOrDefault();
+            if (view is null)
+            {
+                warnings.Add("The depth below the ground could not be measured: the model has no 3D view to look for the ground in.");
+                return null;
+            }
+            var filters = new List<ElementFilter> { new ElementClassFilter(typeof(RevitLinkInstance)) };
+            foreach (Category category in doc.Settings.Categories)
+                if (InNames(category, names)) filters.Add(new ElementCategoryFilter(category.Id));
+            var rays = new ReferenceIntersector(new LogicalOrFilter(filters), FindReferenceTarget.Face, view) { FindReferencesInRevitLinks = true };
+            warnings.Add($"The ground was looked for in the 3D view «{view.Name}»: terrain and floors hidden in that view, or of another phase, are not seen.");
+            return new GroundFinder(doc, rays, names);
+        }
+
+        public double? Above(XYZ point)
+        {
+            try
+            {
+                foreach (ReferenceWithContext hit in _rays.Find(point, XYZ.BasisZ).OrderBy(h => h.Proximity))
+                {
+                    Reference reference = hit.GetReference();
+                    Element? found = _doc.GetElement(reference.ElementId);
+                    if (found is RevitLinkInstance link) found = link.GetLinkDocument()?.GetElement(reference.LinkedElementId);
+                    if (found is not null && InNames(found.Category, _names)) return hit.Proximity;
+                }
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // No answer for this point: the others may still give one.
+            }
+            return null;
+        }
+    }
+
+    public BuriedModel ReadBuried(BuriedSettings settings) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        var model = new BuriedModel();
+        HashSet<string> names = NameSet(settings.Categories);
+        (double Low, double High)? band = settings.Level is null ? null : LevelBand(doc, settings.Level);
+        bool wantsCover = settings.MinCoverMm.Count > 0;
+        GroundFinder? ground = wantsCover && settings.Ground == "surface" ? GroundFinder.For(doc, settings, model.Warnings) : null;
+        double? fixedGround = settings.Ground == "elevation" ? settings.GroundElevationMm / FeetToMm : null;
+        int withoutNetwork = 0;
+
+        foreach (ModelPart part in Parts(doc, settings.IncludeLinks))
+        {
+            foreach (Element e in ElementsOf(part.Doc, names))
+            {
+                if (e is not MEPCurve || Ends(e) is not (XYZ from, XYZ to)) continue;
+                if (!string.IsNullOrWhiteSpace(settings.FilterParameter) &&
+                    ParamText(part.Doc, e, settings.FilterParameter!)?.Contains(settings.FilterContains ?? "", StringComparison.OrdinalIgnoreCase) != true) continue;
+                XYZ p0 = part.IsHost ? from : part.ToHost.OfPoint(from), p1 = part.IsHost ? to : part.ToHost.OfPoint(to);
+                const double eps = 1e-6;
+                if (band is not null && !(Math.Max(p0.Z, p1.Z) > band.Value.Low + eps && Math.Min(p0.Z, p1.Z) < band.Value.High - eps)) continue;
+
+                double? round = Length(e, BuiltInParameter.RBS_PIPE_OUTER_DIAMETER) ?? Length(e, BuiltInParameter.RBS_CONDUIT_OUTER_DIAM_PARAM)
+                             ?? Length(e, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM) ?? Length(e, BuiltInParameter.RBS_CONDUIT_DIAMETER_PARAM)
+                             ?? Length(e, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM);
+                double width = round ?? Length(e, BuiltInParameter.RBS_CURVE_WIDTH_PARAM) ?? Length(e, BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM) ?? 0;
+                double height = round ?? Length(e, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM) ?? Length(e, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM) ?? 0;
+
+                ElementInfo info = Info(part, e, false);
+                string? network = ParamText(part.Doc, e, settings.NetworkParameter);
+                if (network is null) withoutNetwork++;
+                var run = new BuriedRun
+                {
+                    Element = info,
+                    Network = network ?? info.System ?? info.Category,
+                    X0 = p0.X * FeetToMm, Y0 = p0.Y * FeetToMm, Z0 = p0.Z * FeetToMm,
+                    X1 = p1.X * FeetToMm, Y1 = p1.Y * FeetToMm, Z1 = p1.Z * FeetToMm,
+                    Round = round is not null, HalfWidthMm = width * FeetToMm / 2, HalfHeightMm = height * FeetToMm / 2,
+                };
+                if (NextRun(e, from) is Element before) run.NextAtStart = BuriedEngine.RefOf(Info(part, before, false));
+                if (NextRun(e, to) is Element then) run.NextAtEnd = BuriedEngine.RefOf(Info(part, then, false));
+
+                if (wantsCover)
+                {
+                    double top = height / 2;
+                    if (fixedGround is double level) run.CoverMm = Math.Round((level - Math.Max(p0.Z, p1.Z) - top) * FeetToMm);
+                    else if (ground is not null)
+                    {
+                        // Every two metres or so, and at both ends: the shallowest point is what counts.
+                        int steps = Math.Clamp((int)Math.Ceiling(p0.DistanceTo(p1) * FeetToMm / 2000), 1, 10);
+                        double? least = null;
+                        for (int i = 0; i <= steps; i++)
+                        {
+                            XYZ at = p0.Add(p1.Subtract(p0).Multiply((double)i / steps));
+                            if (ground.Above(new XYZ(at.X, at.Y, at.Z + top)) is double up && (least is null || up < least)) least = up;
+                        }
+                        if (least is not null) run.CoverMm = Math.Round(least.Value * FeetToMm);
+                    }
+                }
+                model.Runs.Add(run);
+            }
+
+            if (!string.IsNullOrWhiteSpace(settings.ChamberNameContains) && (settings.MaxPullLengthM is not null || settings.MaxBends is not null))
+                foreach (FamilyInstance instance in new FilteredElementCollector(part.Doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>())
+                {
+                    string name = (instance.Symbol?.FamilyName ?? "") + " " + instance.Name;
+                    if (!name.Contains(settings.ChamberNameContains!, StringComparison.OrdinalIgnoreCase)) continue;
+                    Box box = Box.Of(instance.get_BoundingBox(null), part.IsHost ? null : part.ToHost);
+                    if (box.IsEmpty) continue;
+                    model.Chambers.Add(new BuriedChamber
+                    {
+                        Element = Info(part, instance, false),
+                        MinX = box.MinX * FeetToMm, MinY = box.MinY * FeetToMm, MinZ = box.MinZ * FeetToMm,
+                        MaxX = box.MaxX * FeetToMm, MaxY = box.MaxY * FeetToMm, MaxZ = box.MaxZ * FeetToMm,
+                    });
+                }
+        }
+        if (withoutNetwork > 0)
+            model.Warnings.Add($"{withoutNetwork} pieces have no value in the parameter «{settings.NetworkParameter}»: their network was taken from the system name or from the category.");
+        Log.Write($"interrati: {model.Runs.Count} tratti, {model.Chambers.Count} pozzetti");
+        return model;
+    });
+
     // ---- geometry parts --------------------------------------------------
 
     public IReadOnlyList<GeometryPart> DescribeGeometry(IReadOnlyList<string> categories) => _bridge.Run(app =>

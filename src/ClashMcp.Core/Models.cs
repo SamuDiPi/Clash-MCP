@@ -311,6 +311,11 @@ public sealed class ProjectData
     public List<Rule> Rules { get; set; } = new();
     public List<Clash> Clashes { get; set; } = new();
     public List<RunRecord> Runs { get; set; } = new();
+    /// <summary>The limits for buried networks, as the person at the model approved them.</summary>
+    public BuriedSettings? Buried { get; set; }
+    /// <summary>The findings of the last check of the buried networks, to tell the new ones.</summary>
+    public List<string> BuriedKeys { get; set; } = new();
+    public DateTime? BuriedCheckedAt { get; set; }
 }
 
 public sealed class ModelInfo

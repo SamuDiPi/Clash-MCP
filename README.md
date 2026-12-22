@@ -228,6 +228,38 @@ Limiti:
 - il tipo della passerella o del tubo deve avere i raccordi per quella piega, altrimenti Revit rifiuta e non cambia niente;
 - scatole e altri elementi fissati sul pezzo che viene scostato non vengono portati sul nuovo tratto.
 
+## Reti interrate
+
+Sotto terra quasi niente si tocca: il problema sono le distanze e le quote. Per questo gli interrati hanno un controllo a parte, che non cerca sovrapposizioni ma misura:
+
+| Controllo | Cosa segnala |
+|---|---|
+| Incroci | due reti troppo vicine dove si incrociano o si avvicinano |
+| Parallelismi | due reti troppo vicine mentre corrono affiancate, e per quanti metri |
+| Profondità di posa | la sommità del tubo troppo vicina al terreno, nel punto meno profondo |
+| Pendenze | tratti troppo piani, per le reti a gravità |
+| Tratte tra pozzetti | tubi protettivi troppo lunghi o con troppe curve tra un pozzetto e l'altro |
+
+**I limiti li dai tu.** Lo strumento non propone nessun valore: distanze, profondità, pendenze e lunghezze vengono chieste, mostrate nella finestra di Revit per conferma e salvate nel registro del progetto. Un controllo senza il suo limite viene saltato, e l'assistente lo dice.
+
+Come vengono riconosciute le cose:
+
+- **Tratti interrati**: per categoria (tubi protettivi, tubazioni), e se serve solo quelli con un certo valore in un parametro, per esempio *Posa* che contiene "interr".
+- **Reti**: dal parametro *Impianto* (o da quello che indichi). Dove è vuoto si usa il nome del sistema o la categoria.
+- **Terreno**: quello modellato sopra il tubo (superficie topografica, pavimentazioni), oppure una quota fissa.
+- **Pozzetti**: le famiglie con "pozzett" nel nome (o il testo che indichi).
+
+A ogni controllo l'assistente dice quali rilievi sono nuovi e quanti sono spariti rispetto alla volta prima. In Claude c'è il comando pronto **Controlla le reti interrate**.
+
+Limiti:
+
+- le distanze sono misurate tra i tratti rettilinei, dall'asse e dalle dimensioni esterne: i raccordi non vengono misurati;
+- il terreno viene cercato in una vista 3D del modello: quello nascosto in quella vista o di un'altra fase non viene visto;
+- la pendenza viene confrontata con il minimo, ma il verso dello scorrimento non è noto: una contropendenza regolare non viene riconosciuta;
+- i rilievi sugli interrati hanno un loro elenco e non entrano nel registro delle interferenze: niente stato, responsabile o note;
+- per gli incroci con fondazioni e muri controterra si usa un normale controllo di interferenze tra le categorie interrate e quelle strutturali;
+- dopo uno scavallo di un tubo interrato va rifatto il controllo, per vedere se la profondità è ancora rispettata.
+
 ## Modelli condivisi e workset
 
 In un modello condiviso modificare un elemento significa prenderlo in prestito dal modello centrale, e nessun altro può toccarlo fino alla sincronizzazione. Clash-MCP ne tiene conto.

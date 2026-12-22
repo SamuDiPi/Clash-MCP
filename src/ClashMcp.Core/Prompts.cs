@@ -106,6 +106,16 @@ public static class Prompts
             " 5) Chiedimi se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro.",
             new PromptArgument("dal", "Data di inizio del periodo, per esempio 2026-12-14. Vuoto: l'ultima sessione di lavoro.")),
 
+        new("controllo-interrati", "Controlla le reti interrate",
+            "Controlla distanze tra reti, profondità di posa, pendenze e tratte tra pozzetti dei tubi interrati.",
+            "Aiutami a controllare le reti interrate del modello." + Ground +
+            " 1) Guarda se ci sono già dei limiti salvati per gli interrati e dimmeli." +
+            " 2) Se mancano o sono incompleti, chiedimi una cosa alla volta: quali categorie sono interrate e come le riconosco (per esempio dal parametro Posa), con quale parametro distinguo le reti, e poi i limiti che voglio controllare: distanza negli incroci e nei parallelismi tra quali reti, profondità minima, pendenza minima per le reti a gravità, lunghezza massima e numero massimo di curve tra due pozzetti. Non proporre tu nessun valore: se non te lo do, quel controllo si salta. Chiedimi anche se nel modello c'è il terreno o se la quota del terreno è fissa." +
+            " 3) Salva i limiti: li confermo io nella finestra del programma." +
+            " 4) Esegui il controllo e dimmi quanti rilievi ci sono per tipo, quali sono nuovi rispetto all'ultima volta e quanti sono spariti; poi i dieci peggiori, ognuno con gli ID degli elementi, le reti, il valore misurato e quello richiesto." +
+            " 5) Dimmi quali controlli sono stati saltati e perché, e cosa non è stato possibile misurare." +
+            " 6) Chiedimi se voglio vedere un rilievo nel modello. Per gli incroci con fondazioni e muri controterra proponimi un controllo di interferenze normale tra le categorie interrate e quelle strutturali."),
+
         new("risolvi-un-gruppo", "Proponi una soluzione per un gruppo",
             "Guarda un gruppo di interferenze, lo mostra e prova uno spostamento senza toccare il modello.",
             "Aiutami a risolvere il gruppo di interferenze ${arguments.gruppo}." + Ground +

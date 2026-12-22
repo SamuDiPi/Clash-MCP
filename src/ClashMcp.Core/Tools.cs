@@ -62,6 +62,10 @@ public static class Tools
         ["apply_move"] = ("Sposta un elemento", ToolKind.Destructive),
         ["try_bypass"] = ("Prova uno scavallo", ToolKind.Read),
         ["apply_bypass"] = ("Crea uno scavallo", ToolKind.Destructive),
+        ["get_buried_settings"] = ("Limiti per le reti interrate", ToolKind.Read),
+        ["set_buried_settings"] = ("Imposta i limiti per le reti interrate", ToolKind.Write),
+        ["check_buried"] = ("Controlla le reti interrate", ToolKind.Read),
+        ["show_buried"] = ("Mostra un rilievo sugli interrati", ToolKind.Read),
         ["list_geometry_parts"] = ("Parti della geometria", ToolKind.Read),
         ["list_exclusions"] = ("Elenco delle esclusioni", ToolKind.Read),
         ["propose_exclusion"] = ("Proponi un'esclusione", ToolKind.Write),
@@ -317,6 +321,54 @@ public static class Tools
                 Schema(BypassProps(), "test", "id", "obstacleId"),
                 (s, a) => s.ApplyBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
                                         a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"))),
+
+            new("get_buried_settings",
+                "The limits saved for the check of buried networks (conduits and pipes in the ground), or null when none is saved yet. Buried networks are not checked on overlaps but on distances: between networks where they cross and where they run side by side, depth below the ground, slope, and stretches of conduit between chambers.",
+                Schema(Props()),
+                (s, a) => new { settings = s.GetBuriedSettings() }),
+
+            new("set_buried_settings",
+                "Saves the limits for the check of buried networks. It replaces the saved ones: read them first and send the whole object. The user sees the values in the modelling program and they are saved only if they agree. " +
+                "Never propose a value for a distance, a depth, a slope or a length: they come from the rules of the project, so ask the user for each, and leave out the ones they do not give: that check is then skipped and said so. " +
+                "settings: categories (names or codes of the buried straight pieces, e.g. OST_Conduit, OST_PipeCurves; see describe_model), filterParameter + filterContains (optional: only pieces whose parameter contains a text, e.g. Posa / interr), level (optional), includeLinks (default true), " +
+                "networkParameter (the parameter that tells the networks apart, default Impianto; without a value the system name or the category is used), " +
+                "distances: list of { a, b, crossingMm, parallelMm } with network names or * for any, free distance between the outsides of the pieces; " +
+                "minCoverMm: list of { network, value }, depth of the top of the piece below the ground; ground: surface (the terrain or floor modelled above, default) or elevation with groundElevationMm; groundCategories (optional); " +
+                "minSlopePercent: list of { network, value } for the networks that flow by gravity; " +
+                "maxPullLengthM and maxBends: longest stretch of conduit and most bends between two chambers; chamberNameContains (default pozzett): chambers are the families whose name contains it.",
+                Schema(Props(("settings", new JsonObject { ["type"] = "object", ["description"] = "The whole settings object, as described." })), "settings"),
+                (s, a) =>
+                {
+                    if (a.ValueKind != JsonValueKind.Object || !a.TryGetProperty("settings", out JsonElement given) || given.ValueKind != JsonValueKind.Object)
+                        throw new ArgumentException("Give 'settings' as an object.");
+                    BuriedSettings settings = given.Deserialize<BuriedSettings>(Json.Options) ?? new BuriedSettings();
+                    (BuriedSettings saved, string decision, bool done) = s.SetBuriedSettings(settings);
+                    return new { saved = done, userDecision = decision, settings = saved };
+                }),
+
+            new("check_buried",
+                "Checks the buried networks against the saved limits and lists what is out of them, the worst first. Nothing changes in the model. Kinds of finding: crossing (two networks too close where they cross or come near), parallel (too close while running side by side, with lengthM: for how long), cover (top of the piece too shallow below the ground), slope (too flat), pull (stretch of conduit between two chambers too long), bends (too many bends between two chambers). " +
+                "Each finding has the ids of the elements, their network, the measured and the required value with the unit, and where it is. 'new' marks what was not there at the check before; the answer also says how many findings of that check are gone. 'skipped' lists the checks not made because their limit is not set: ask the user for it instead of guessing. Read 'warnings': they say what could not be measured. " +
+                "Distances are measured between straight pieces, from their axes and outside sizes: fittings are not measured. A clash of a buried piece with foundations or walls is an ordinary test: define one between the buried categories and the structural ones.",
+                Schema(Props(
+                    ("kind", Str("Only this kind of finding: crossing, parallel, cover, slope, pull or bends.")),
+                    ("limit", Num("How many findings to list. Default 50.")))),
+                (s, a) => s.CheckBuried(a.Str("kind"), (int)(a.Number("limit") ?? 50))),
+
+            new("show_buried",
+                "Selects the elements of a finding of the last check_buried and frames them in a 3D view of the modelling program. With image=true the answer also carries a picture of that view.",
+                Schema(Props(
+                    ("key", Str("Key of the finding.")),
+                    ("sectionBox", Bool("Cut the view around the elements. Default true.")),
+                    ("image", Bool("Also return a picture of the view. Default false."))), "key"),
+                (s, a) =>
+                {
+                    bool wanted = a.Flag("image") ?? false;
+                    (int shown, ViewImage? picture) = s.ShowBuried(a.Str("key") ?? "", a.Flag("sectionBox") ?? true, wanted);
+                    if (picture is null) return new { elementsShown = shown, image = wanted ? "not available" : null };
+                    if (picture.Data.Length > MaxImageBytes) return new { elementsShown = shown, image = "too large to send" };
+                    return new Pictured(new { elementsShown = shown }, picture);
+                }),
 
             new("list_geometry_parts",
                 "The parts of the geometry of the elements of the given categories: the body, the solids of each subcategory, and the solids that a yes/no family parameter shows and hides (with how many elements have it on). Each comes with element count, average volume and the exclusion that names it. Use it when clashes look unreal: families often contain geometry that is not a physical object (coverage radius of a detector, clearance or maintenance zone, light cone), usually switched by a yes/no parameter. A part much larger than the body of its elements is a strong hint. Solids switched off and light sources are never checked.",
