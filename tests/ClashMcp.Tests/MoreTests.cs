@@ -98,7 +98,8 @@ public class MoreTests
 
         // After the move the pipe misses beam 1, still hits beam 2, and now hits a duct; a contact below tolerance does not count.
         source.AfterMove = new() { Raw(beam2, pipe), Raw(pipe, duct), Raw(pipe, El(30, "Walls"), volume: 0.1) };
-        var move = new ElementRef("", 1);
+        var one = new ElementRef("", 1);
+        var move = new[] { one };
         MoveOutcome trial = service.TryMove(T, move, 150, 0, 0);
         Assert.Equal((key1, 1, 1), (trial.Resolved.Single(), trial.Remaining, trial.Created.Count));
         Assert.Equal(20, trial.Created[0].B.Id);
@@ -113,7 +114,7 @@ public class MoreTests
         approver.Answer = Decision.Approved;
         MoveOutcome applied = service.ApplyMove(T, move, 150, 0, 0);
         Assert.Equal((true, "Approved"), (applied.Applied, applied.UserDecision));
-        Assert.Equal((move, 150.0, 0.0, 0.0), source.Moved!.Value);
+        Assert.Equal((one, 150.0, 0.0, 0.0), source.Moved!.Value);
         Assert.Single(approver.LastMove!.Created);
         Assert.Contains(service.Query(new ClashFilter()), c => c.Key == key2);
 

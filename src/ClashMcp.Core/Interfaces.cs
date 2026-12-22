@@ -28,19 +28,31 @@ public interface IModelSource
     SearchResult FindClashes(TestDefinition test, SearchOptions options);
 
     /// <summary>
-    /// What the element would clash with, in this test, if it were moved by the given distance.
+    /// What the elements would clash with, in this test, if they were moved together by the given distance.
     /// Nothing is changed in the model, and in a workshared model nothing is borrowed.
     /// </summary>
-    SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options);
-
-    /// <summary>Whether the element can be changed now. It only reads: nothing is borrowed by asking.</summary>
-    EditStatus EditState(ElementRef element);
+    SearchResult TryMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options);
 
     /// <summary>
-    /// Moves the element in the model. In a workshared model the element is first borrowed from
-    /// the central model in the name of the person at the model, and the move fails if it cannot be.
+    /// What has to move along with the given elements, for a move by the given distance, so that
+    /// nothing bends. <paramref name="follow"/> says how far to go:
+    /// "run": the pipes, ducts, trays and fittings joined to them, up to the next junction or equipment;
+    /// "connected": through junctions too, with what is fixed on the moved elements and what is joined
+    /// to that, stopping at straight pieces that run in the direction of the move (they take it up by
+    /// changing length) and at equipment;
+    /// "context": as connected, plus the pieces that merely sit on a moved element.
+    /// Stops when more than <paramref name="limit"/> elements are found: the caller checks the count.
     /// </summary>
-    void Move(ElementRef element, double dxMm, double dyMm, double dzMm);
+    MoveSet Together(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow, int limit);
+
+    /// <summary>Whether the elements can be changed now. It only reads: nothing is borrowed by asking.</summary>
+    EditStatus EditState(IReadOnlyList<ElementRef> elements);
+
+    /// <summary>
+    /// Moves the elements together, as one change. In a workshared model they are first borrowed from
+    /// the central model in the name of the person at the model, and nothing moves unless all of them can be.
+    /// </summary>
+    void Move(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm);
 
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
@@ -88,5 +100,5 @@ public interface IApprover
     Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note);
     /// <param name="openClashes">Open clashes that exist only because of this geometry and would be removed.</param>
     Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);
-    Decision ConfirmMove(ElementRef element, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
+    Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
 }

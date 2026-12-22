@@ -545,27 +545,35 @@ public sealed class RevitModelSource : IModelSource
         return doc.GetElement(new ElementId(element.Id)) ?? throw new KeyNotFoundException($"No element with id {element.Id} in the host model.");
     }
 
-    public SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options) => _bridge.Run(app =>
+    /// <summary>The elements of the host model with these references, each checked to exist.</summary>
+    static List<Element> HostElements(Document doc, IReadOnlyList<ElementRef> elements)
+    {
+        if (elements.Count == 0) throw new ArgumentException("No element was given.");
+        return elements.Select(r => HostElement(doc, r)).ToList();
+    }
+
+    public SearchResult TryMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options) => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
-        Element e = HostElement(doc, element);
+        List<Element> moved = HostElements(doc, elements);
         var run = new Run { Doc = doc, Parts = Parts(doc, test.IncludeLinks), Test = test, Options = options };
-        if (!InNames(e.Category, run.AllNames)) throw new ArgumentException("The element is not in the categories of this test.");
+        if (!moved.Any(e => InNames(e.Category, run.AllNames))) throw new ArgumentException("None of these elements is in the categories of this test.");
+        var ids = new HashSet<long>(moved.Select(e => e.Id.Value));
         XYZ by = FeetVector(dxMm, dyMm, dzMm);
         PrepareSwitches(run); // opens families: must come before any transaction
 
-        // In a workshared model even a change that is undone may leave the element borrowed from the
+        // In a workshared model even a change that is undone may leave the elements borrowed from the
         // central model: there the move is tried on a copy of the geometry and the model is not touched.
-        if (doc.IsWorkshared) return TryMoveOnCopy(run, element, by);
+        if (doc.IsWorkshared) return TryMoveOnCopy(run, ids, by);
 
         using var transaction = new Transaction(doc, "Clash-MCP: prova di spostamento");
         try
         {
             transaction.Start();
             SwitchOff(run, transaction);
-            ElementTransformUtils.MoveElement(doc, e.Id, by);
+            ElementTransformUtils.MoveElements(doc, moved.Select(e => e.Id).ToList(), by);
             doc.Regenerate();
-            Pairs(run, Items(run, run.NamesA, run.IsClearance), Items(run, run.NamesB, false), item => item.Model.IsHost && item.Id == element.Id);
+            Pairs(run, Items(run, run.NamesA, run.IsClearance), Items(run, run.NamesB, false), item => item.Model.IsHost && ids.Contains(item.Id));
         }
         finally
         {
@@ -575,77 +583,237 @@ public sealed class RevitModelSource : IModelSource
     });
 
     /// <summary>
-    /// The clashes the element would have if its solids were shifted, computed without changing the
-    /// model. Elements that would move along with it (hosted on it, connected to it) stay where they are.
+    /// The clashes the elements would have if their solids were shifted, computed without changing the
+    /// model. Elements that would move along with them (hosted on them, connected to them) stay where they are.
     /// </summary>
-    static SearchResult TryMoveOnCopy(Run run, ElementRef element, XYZ by)
+    static SearchResult TryMoveOnCopy(Run run, HashSet<long> ids, XYZ by)
     {
         List<Item> a = Items(run, run.NamesA, run.IsClearance);
         List<Item> b = Items(run, run.NamesB, false);
         Transform shift = Transform.CreateTranslation(by);
-        foreach (Item item in a.Concat(b).Where(i => i.Model.IsHost && i.Id == element.Id).Distinct().ToList())
+        foreach (Item item in a.Concat(b).Where(i => i.Model.IsHost && ids.Contains(i.Id)).Distinct().ToList())
         {
             item.Solids = SolidsOf(run, item)
                 .Select(s => new PartSolid(SolidUtils.CreateTransformed(s.Solid, shift), s.Part, s.Box.Shift(by.X, by.Y, by.Z), s.Volume))
                 .ToList();
             item.Rough = item.Rough.Shift(by.X, by.Y, by.Z);
         }
-        Pairs(run, a, b, item => item.Model.IsHost && item.Id == element.Id);
-        run.Result.Warnings.Add("The model is workshared: the move was computed on a copy of the element's geometry, so that nothing is borrowed from the central model. Elements that would move along with it, hosted on it or connected to it, were not considered.");
+        Pairs(run, a, b, item => item.Model.IsHost && ids.Contains(item.Id));
+        run.Result.Warnings.Add("The model is workshared: the move was computed on a copy of the geometry, so that nothing is borrowed from the central model. Elements that would move along with the ones named, hosted on them or connected to them, were not considered.");
         return run.Result;
     }
 
-    public EditStatus EditState(ElementRef element) => _bridge.Run(app =>
+    // Fittings and accessories are part of the run they sit in; anything else with connectors is equipment.
+    static readonly HashSet<long> RunPieces = new()
     {
-        Document doc = ActiveDoc(app);
-        Element e = HostElement(doc, element);
-        var status = new EditStatus { Shared = doc.IsWorkshared };
-        if (!status.Shared) return status;
-        status.Workset = WorksetName(doc, e);
+        (long)BuiltInCategory.OST_PipeFitting, (long)BuiltInCategory.OST_PipeAccessory,
+        (long)BuiltInCategory.OST_DuctFitting, (long)BuiltInCategory.OST_DuctAccessory,
+        (long)BuiltInCategory.OST_ConduitFitting, (long)BuiltInCategory.OST_CableTrayFitting,
+    };
+
+    static bool IsRunPiece(Element e) => e is FamilyInstance && e.Category is not null && RunPieces.Contains(e.Category.Id.Value);
+
+    static ConnectorSet? ConnectorsOf(Element e) => e switch
+    {
+        MEPCurve curve => curve.ConnectorManager?.Connectors,
+        FamilyInstance instance => instance.MEPModel?.ConnectorManager?.Connectors,
+        _ => null,
+    };
+
+    /// <summary>The elements of the host model joined to this one through its connectors.</summary>
+    static List<Element> Neighbours(Element e)
+    {
+        var found = new Dictionary<long, Element>();
         try
         {
-            // Read from what the local copy knows: nothing is asked to, or taken from, the central model.
-            CheckoutStatus checkout = WorksharingUtils.GetCheckoutStatus(doc, e.Id, out string owner);
-            status.BorrowedByMe = checkout == CheckoutStatus.OwnedByCurrentUser;
-            if (checkout == CheckoutStatus.OwnedByOtherUser) status.BorrowedBy = string.IsNullOrEmpty(owner) ? "another user" : owner;
-            ModelUpdatesStatus updates = WorksharingUtils.GetModelUpdatesStatus(doc, e.Id);
-            status.OutOfDate = updates is ModelUpdatesStatus.UpdatedInCentral or ModelUpdatesStatus.DeletedInCentral;
+            ConnectorSet? connectors = ConnectorsOf(e);
+            if (connectors is null) return new List<Element>();
+            foreach (Connector connector in connectors)
+                foreach (Connector other in connector.AllRefs)
+                {
+                    Element? owner = other.Owner;
+                    if (owner is null || owner.Id == e.Id || owner is not (MEPCurve or FamilyInstance)) continue;
+                    found[owner.Id.Value] = owner;
+                }
         }
-        catch (Autodesk.Revit.Exceptions.ApplicationException e2)
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
         {
-            Log.Error("lettura dello stato di condivisione", e2);
+            // An element that cannot say what it is joined to is treated as joined to nothing more.
         }
-        return status;
-    });
+        return found.Values.ToList();
+    }
 
-    public void Move(ElementRef element, double dxMm, double dyMm, double dzMm) => _bridge.Run(app =>
+    /// <summary>The two ends of a straight piece, or null when it has no line to speak of.</summary>
+    static (XYZ From, XYZ To)? Ends(Element e)
+    {
+        if ((e.Location as LocationCurve)?.Curve is not Curve curve) return null;
+        XYZ from = curve.GetEndPoint(0), to = curve.GetEndPoint(1);
+        return from.DistanceTo(to) < 1e-6 ? null : (from, to);
+    }
+
+    /// <summary>
+    /// True when the piece runs in the direction of the move: it can stay where it is and take the
+    /// move up by getting longer or shorter, and its slope does not change.
+    /// </summary>
+    static bool RunsAlong(Element e, XYZ direction)
+    {
+        if (Ends(e) is not (XYZ from, XYZ to)) return false;
+        return Math.Abs(to.Subtract(from).Normalize().DotProduct(direction)) > 0.9995; // within about two degrees
+    }
+
+    /// <summary>Family instances fixed on each element of the host model, by the id of what they are fixed on.</summary>
+    static Dictionary<long, List<Element>> FixedOn(Document doc)
+    {
+        var byHost = new Dictionary<long, List<Element>>();
+        foreach (FamilyInstance instance in new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>())
+        {
+            Element? on = instance.Host ?? instance.SuperComponent;
+            if (on is null || on is Level) continue;
+            if (!byHost.TryGetValue(on.Id.Value, out List<Element>? list)) byHost[on.Id.Value] = list = new List<Element>();
+            list.Add(instance);
+        }
+        return byHost;
+    }
+
+    /// <summary>
+    /// Pieces of installations that are fixed on nothing: the candidates for "it merely sits on it".
+    /// Only families with connectors, so that a beam or a wall light never qualifies.
+    /// </summary>
+    static List<(Element Element, XYZ Point)> Loose(Document doc)
+    {
+        var loose = new List<(Element, XYZ)>();
+        foreach (FamilyInstance instance in new FilteredElementCollector(doc).OfClass(typeof(FamilyInstance)).Cast<FamilyInstance>())
+        {
+            if (instance.SuperComponent is not null || (instance.Host is not null && instance.Host is not Level)) continue;
+            if (instance.MEPModel?.ConnectorManager is null) continue;
+            if ((instance.Location as LocationPoint)?.Point is XYZ point) loose.Add((instance, point));
+        }
+        return loose;
+    }
+
+    /// <summary>True when the point is on the straight piece or within a hand of it: half its section plus 150 mm.</summary>
+    static bool SitsOn(XYZ point, Element piece)
+    {
+        if ((piece.Location as LocationCurve)?.Curve is not Curve curve) return false;
+        double reach = (SizeMm(piece) ?? 0) / 2 / FeetToMm + 150 / FeetToMm;
+        return curve.Distance(point) <= reach;
+    }
+
+    public MoveSet Together(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow, int limit) => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
-        Element e = HostElement(doc, element);
-        if (doc.IsWorkshared)
+        var set = new MoveSet();
+        var all = new Dictionary<long, Element>();
+        var queue = new Queue<Element>();
+        foreach (Element e in HostElements(doc, elements))
+            if (all.TryAdd(e.Id.Value, e)) { set.Named.Add(e.Id.Value); queue.Enqueue(e); }
+        if (follow == "none") return set;
+
+        bool wide = follow != "run";
+        XYZ direction = FeetVector(dxMm, dyMm, dzMm).Normalize();
+        Dictionary<long, List<Element>>? fixedOn = wide ? FixedOn(doc) : null;
+        List<(Element Element, XYZ Point)>? loose = follow == "context" ? Loose(doc) : null;
+        var stays = new Dictionary<long, bool>(); // id of what stays, and whether it takes the move up by changing length
+
+        void Take(Element e, List<long> why)
         {
-            // Asks the central model for the element, in the name of the person at the model. What the
-            // local copy knew may be old: only this answer says whether the element is really free.
-            ICollection<ElementId> borrowed;
+            if (!all.TryAdd(e.Id.Value, e)) return;
+            why.Add(e.Id.Value);
+            queue.Enqueue(e);
+        }
+
+        while (queue.Count > 0 && all.Count <= limit)
+        {
+            Element e = queue.Dequeue();
+            foreach (Element next in Neighbours(e))
+            {
+                if (all.ContainsKey(next.Id.Value)) continue;
+                bool along = next is MEPCurve && RunsAlong(next, direction);
+                bool take = wide
+                    // Through junctions too. A straight piece along the move stays and changes length; equipment stays.
+                    ? (next is MEPCurve ? !along : IsRunPiece(next))
+                    // Up to the next junction: straight pieces, and fittings joined to at most two others.
+                    : next is MEPCurve || (IsRunPiece(next) && Neighbours(next).Count <= 2);
+                if (take) Take(next, set.Connected);
+                else stays[next.Id.Value] = along;
+            }
+            if (fixedOn is not null && fixedOn.TryGetValue(e.Id.Value, out List<Element>? onIt))
+                foreach (Element fixedOnIt in onIt) Take(fixedOnIt, set.Hosted);
+            if (loose is not null && e is MEPCurve)
+                foreach ((Element piece, XYZ point) in loose)
+                    if (!all.ContainsKey(piece.Id.Value) && SitsOn(point, e)) Take(piece, set.Nearby);
+        }
+
+        // Something left behind at first may have been taken later through another way.
+        foreach ((long id, bool along) in stays)
+        {
+            if (all.ContainsKey(id)) continue;
+            (along ? set.Stretched : set.Strained).Add(id);
+        }
+        return set;
+    });
+
+    public EditStatus EditState(IReadOnlyList<ElementRef> elements) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        var status = new EditStatus { Shared = doc.IsWorkshared };
+        if (!status.Shared) return status;
+        int mine = 0;
+        List<Element> all = HostElements(doc, elements);
+        foreach (Element e in all)
+        {
+            string? workset = WorksetName(doc, e);
+            if (workset is not null && !status.Worksets.Contains(workset)) status.Worksets.Add(workset);
             try
             {
-                borrowed = WorksharingUtils.CheckoutElements(doc, new List<ElementId> { e.Id });
+                // Read from what the local copy knows: nothing is asked to, or taken from, the central model.
+                CheckoutStatus checkout = WorksharingUtils.GetCheckoutStatus(doc, e.Id, out string owner);
+                if (checkout == CheckoutStatus.OwnedByCurrentUser) mine++;
+                if (checkout == CheckoutStatus.OwnedByOtherUser) status.Held.Add(new HeldElement(e.Id.Value, string.IsNullOrEmpty(owner) ? "another user" : owner));
+                ModelUpdatesStatus updates = WorksharingUtils.GetModelUpdatesStatus(doc, e.Id);
+                if (updates is ModelUpdatesStatus.UpdatedInCentral or ModelUpdatesStatus.DeletedInCentral) status.OutOfDate.Add(e.Id.Value);
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException e2)
             {
-                Log.Error("prestito dell'elemento", e2);
-                throw new InvalidOperationException("The element could not be borrowed from the central model: " + e2.Message);
+                Log.Error("lettura dello stato di condivisione", e2);
             }
-            if (!borrowed.Any(id => id == e.Id))
-                throw new InvalidOperationException("The element could not be borrowed from the central model: another user holds it or its workset. Nothing was moved.");
-            Log.Write($"elemento {e.Id.Value} preso in prestito dal modello centrale per uno spostamento");
+        }
+        status.AllBorrowedByMe = mine == all.Count;
+        return status;
+    });
+
+    public void Move(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        List<ElementId> ids = HostElements(doc, elements).Select(e => e.Id).ToList();
+        if (doc.IsWorkshared)
+        {
+            // Asks the central model for the elements, in the name of the person at the model. What the
+            // local copy knew may be old: only this answer says whether they are really free.
+            ICollection<ElementId> borrowed;
+            try
+            {
+                borrowed = WorksharingUtils.CheckoutElements(doc, ids);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException e2)
+            {
+                Log.Error("prestito degli elementi", e2);
+                throw new InvalidOperationException("The elements could not be borrowed from the central model: " + e2.Message);
+            }
+            var got = new HashSet<long>(borrowed.Select(id => id.Value));
+            List<long> refused = ids.Select(id => id.Value).Where(id => !got.Contains(id)).ToList();
+            Log.Write($"prestito dal modello centrale per uno spostamento: chiesti {ids.Count}, ottenuti {got.Count}");
+            if (refused.Count > 0)
+                throw new InvalidOperationException(
+                    $"Nothing was moved: the central model did not give {(refused.Count == 1 ? "element" : "elements")} {string.Join(", ", refused.Take(10))}, held by another user. " +
+                    "The others stay borrowed by the user until they synchronise.");
         }
         using var transaction = new Transaction(doc, "Clash-MCP: spostamento");
         transaction.Start();
-        ElementTransformUtils.MoveElement(doc, e.Id, FeetVector(dxMm, dyMm, dzMm));
+        ElementTransformUtils.MoveElements(doc, ids, FeetVector(dxMm, dyMm, dzMm));
         if (transaction.Commit() != TransactionStatus.Committed)
             throw new InvalidOperationException(doc.IsWorkshared
-                ? "Revit did not accept the move. In a workshared model this happens when the move would also change elements that another user holds. The element stays borrowed by the user until they synchronise."
+                ? "Revit did not accept the move. In a workshared model this happens when the move would also change elements that another user holds. The elements stay borrowed by the user until they synchronise."
                 : "Revit did not accept the move.");
     });
 

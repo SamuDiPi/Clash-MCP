@@ -67,11 +67,32 @@ public sealed class RevitApprover : IApprover
         return Ask("Escludere questa geometria dalla ricerca?", text.ToString(), "Escludi", "Respingi");
     }
 
-    public Decision ConfirmMove(ElementRef element, double dxMm, double dyMm, double dzMm, MoveOutcome outcome)
+    public Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome)
     {
+        bool many = elements.Count > 1;
         var text = new StringBuilder();
-        text.AppendLine($"Elemento: {element.Id}");
+        text.AppendLine(many
+            ? $"Elementi da spostare insieme: {elements.Count}"
+            : $"Elemento: {elements[0].Id}");
+        if (many)
+            text.AppendLine("ID: " + string.Join(", ", elements.Take(20).Select(e => e.Id)) + (elements.Count > 20 ? $" e altri {elements.Count - 20}" : ""));
+        if (outcome.Set is MoveSet set)
+        {
+            text.AppendLine($"  indicati: {set.Named.Count}, collegati: {set.Connected.Count}, fissati sopra: {set.Hosted.Count}, appoggiati: {set.Nearby.Count}");
+            text.AppendLine("Si spostano tutti della stessa misura, come un corpo solo: pendenze e giunzioni tra loro restano come sono.");
+        }
         text.AppendLine($"Spostamento: x {dxMm:0.#} mm, y {dyMm:0.#} mm, z {dzMm:0.#} mm");
+        if (outcome.Set is { } pulled && (pulled.Stretched.Count > 0 || pulled.Strained.Count > 0))
+        {
+            text.AppendLine();
+            if (pulled.Stretched.Count > 0)
+                text.AppendLine($"Tratti che restano fermi e si allungano o accorciano, senza cambiare pendenza: {pulled.Stretched.Count}");
+            if (pulled.Strained.Count > 0)
+            {
+                text.AppendLine($"ATTENZIONE: {pulled.Strained.Count} elementi restano fermi e hanno una giunzione con qualcosa che si sposta. Lì il collegamento viene tirato o si stacca:");
+                text.AppendLine("  ID: " + string.Join(", ", pulled.Strained.Take(20)) + (pulled.Strained.Count > 20 ? $" e altri {pulled.Strained.Count - 20}" : ""));
+            }
+        }
         text.AppendLine();
         text.AppendLine($"Interferenze che spariscono: {outcome.Resolved.Count}");
         text.AppendLine($"Interferenze che restano: {outcome.Remaining}");
@@ -81,15 +102,17 @@ public sealed class RevitApprover : IApprover
         if (outcome.Edit is { Shared: true } edit)
         {
             text.AppendLine();
-            text.AppendLine("Modello condiviso" + (edit.Workset is null ? "." : $", workset «{edit.Workset}»."));
-            text.AppendLine(edit.BorrowedByMe
-                ? "L'elemento è già in prestito a te."
-                : "Spostandolo, l'elemento viene preso in prestito a tuo nome dal modello centrale e resta tuo fino alla prossima sincronizzazione.");
-            text.AppendLine("La prova è stata calcolata senza toccare il modello: gli elementi ospitati o collegati non sono stati considerati.");
+            text.AppendLine("Modello condiviso" + (edit.Worksets.Count == 0 ? "." : $", workset: {string.Join(", ", edit.Worksets.Select(w => "«" + w + "»"))}."));
+            text.AppendLine(edit.AllBorrowedByMe
+                ? (many ? "Gli elementi sono già in prestito a te." : "L'elemento è già in prestito a te.")
+                : (many
+                    ? "Spostandoli, gli elementi vengono presi in prestito a tuo nome dal modello centrale e restano tuoi fino alla prossima sincronizzazione."
+                    : "Spostandolo, l'elemento viene preso in prestito a tuo nome dal modello centrale e resta tuo fino alla prossima sincronizzazione."));
+            text.AppendLine("La prova è stata calcolata senza toccare il modello: gli elementi ospitati o collegati non nominati qui non sono stati considerati.");
         }
         text.AppendLine();
-        text.AppendLine("Lo spostamento si può annullare con Annulla di Revit.");
-        return Ask("Spostare questo elemento?", text.ToString(), "Sposta", "Non spostare");
+        text.AppendLine("Lo spostamento si può annullare con Annulla di Revit, in un solo passo.");
+        return Ask(many ? $"Spostare questi {elements.Count} elementi?" : "Spostare questo elemento?", text.ToString(), "Sposta", "Non spostare");
     }
 
     /// <summary>Closing the dialog or pressing Cancel means "not now": nothing is decided.</summary>

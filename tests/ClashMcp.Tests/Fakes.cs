@@ -20,6 +20,13 @@ sealed class FakeSource : IModelSource
     /// <summary>What a workshared model would say about the element to move.</summary>
     public EditStatus Edit = new();
     public (ElementRef Element, double X, double Y, double Z)? Moved;
+    public List<ElementRef> MovedAll = new();
+    public List<ElementRef> LastTried = new();
+    /// <summary>What is joined to each element, by id, and what is fixed on it.</summary>
+    public Dictionary<long, long[]> Runs = new();
+    public Dictionary<long, long[]> HostedOn = new();
+    public List<long> Strained = new();
+    public string LastFollow = "";
     public bool Open = true;
     public int DelayMs;
     public Exception? Fail;
@@ -65,12 +72,29 @@ sealed class FakeSource : IModelSource
         return result;
     }
 
-    public SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options) =>
-        new() { Clashes = AfterMove.Where(c => !Excluded(c, options.Exclusions)).ToList() };
+    public SearchResult TryMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options)
+    {
+        LastTried = elements.ToList();
+        return new() { Clashes = AfterMove.Where(c => !Excluded(c, options.Exclusions)).ToList() };
+    }
 
-    public EditStatus EditState(ElementRef element) => Edit;
+    public MoveSet Together(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow, int limit)
+    {
+        LastFollow = follow;
+        var set = new MoveSet { Named = elements.Select(e => e.Id).ToList() };
+        set.Connected = set.Named.SelectMany(id => Runs.GetValueOrDefault(id, Array.Empty<long>())).ToList();
+        if (follow != "run") set.Hosted = set.Named.SelectMany(id => HostedOn.GetValueOrDefault(id, Array.Empty<long>())).ToList();
+        set.Strained = Strained.ToList();
+        return set;
+    }
 
-    public void Move(ElementRef element, double dxMm, double dyMm, double dzMm) => Moved = (element, dxMm, dyMm, dzMm);
+    public EditStatus EditState(IReadOnlyList<ElementRef> elements) => Edit;
+
+    public void Move(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm)
+    {
+        MovedAll = elements.ToList();
+        Moved = (elements[0], dxMm, dyMm, dzMm);
+    }
 
     public ElementInfo? GetElement(ElementRef element) =>
         Next.SelectMany(c => new[] { c.A, c.B }).FirstOrDefault(e => e.Id == element.Id && e.Document == element.Document);
@@ -95,7 +119,7 @@ sealed class FakeApprover : IApprover
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note) { Asked++; return Answer; }
     public Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes) { Asked++; LastAffected = openClashes; return Answer; }
-    public Decision ConfirmMove(ElementRef element, double dxMm, double dyMm, double dzMm, MoveOutcome outcome) { Asked++; LastMove = outcome; return Answer; }
+    public Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome) { Asked++; LastMove = outcome; return Answer; }
 }
 
 static class Make

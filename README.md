@@ -124,7 +124,9 @@ Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocc
 - **Rilancio parziale**: dopo una modifica si possono ricontrollare solo gli elementi cambiati dall'ultimo lancio completo nella stessa sessione di Revit.
 - **Elementi collegati tra loro**: un tubo e il suo raccordo, o un apparecchio e il controsoffitto che lo ospita, si compenetrano per costruzione. Vengono riconosciuti e lasciati fuori, a meno che il test li chieda.
 - **Spazio libero**: un test di tipo `clearance` controlla che davanti a ogni elemento del lato A (un quadro da aprire) resti libero uno spazio della profondità indicata. La profondità la dà chi imposta il test: il programma non ne propone una.
-- **Spostamento provato**: l'assistente può chiedere cosa succederebbe spostando un elemento. Lo spostamento viene fatto e annullato, e si vede quali interferenze spariscono e quali nascono. Quello vero avviene solo dopo la conferma in Revit.
+- **Spostamento provato**: l'assistente può chiedere cosa succederebbe spostando uno o più elementi insieme. Lo spostamento viene fatto e annullato, e si vede quali interferenze spariscono e quali nascono. Quello vero avviene solo dopo la conferma in Revit, come una sola modifica che si annulla in un passo.
+- **Si sposta ciò che è legato**: spostare un pezzo da solo lo fa urtare con i suoi vicini e piega quello che gli è collegato. Vedi il capitolo "Cosa si sposta insieme".
+- **ID sempre in vista**: ogni interferenza riporta gli ID di Revit dei due elementi, e l'assistente ha l'istruzione di scriverli ogni volta che ne nomina una. Sono quelli che si cercano con Seleziona per ID.
 - **Modelli condivisi e workset**: vedi il capitolo più sotto.
 - **Categorie indipendenti dalla lingua**: ogni categoria ha anche il suo codice interno (per esempio `OST_PipeCurves`). Test e regole scritti con il codice valgono su un Revit in qualsiasi lingua.
 - **Registro comune**: per un modello condiviso il registro sta accanto al modello centrale, e viene riletto quando un'altra persona lo ha modificato.
@@ -140,7 +142,10 @@ Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocc
 - Durante una ricerca Revit resta bloccato. La si può fermare solo dall'assistente, non da Revit.
 - **Esclusioni per parametro sì/no.** In un modello non condiviso il parametro viene spento dentro una transazione sempre annullata: è il modo esatto. In un modello condiviso o di sola lettura, e nei modelli collegati, il componente apre la famiglia in memoria e riconosce i solidi comandati dal parametro per posizione e volume. Un solido la cui misura dipende da parametri di istanza può non essere riconosciuto, e allora viene controllato come gli altri. La ricerca dice sempre quale dei due modi ha usato.
 - Dopo l'approvazione di un'esclusione per parametro, le interferenze già registrate su quei solidi possono risultare "risolte" al lancio successivo invece di essere tolte.
-- Nei modelli condivisi lo spostamento provato è calcolato su una copia della geometria: non vede gli elementi ospitati o collegati che si muoverebbero insieme.
+- Nei modelli condivisi lo spostamento provato è calcolato su una copia della geometria: non vede gli elementi ospitati o collegati che si muoverebbero insieme, se non sono tra quelli indicati.
+- I collegamenti vengono letti dai connettori degli impianti e dall'elemento su cui una famiglia è fissata. Quello che è legato in altro modo va indicato per ID.
+- "Appoggiato" è una stima: una famiglia con connettori, non fissata a niente, a meno di 150 mm dal bordo del tratto che si sposta.
+- La prova di spostamento controlla le interferenze degli elementi che si spostano, non quelle dei tratti fermi che si allungano.
 - Lo stato dei prestiti viene letto dalla copia locale e può essere vecchio: fa fede la risposta del modello centrale al momento dello spostamento.
 - Il rilancio parziale non vede le modifiche dentro i modelli collegati, e dopo il riavvio di Revit il primo lancio è completo.
 - Se due persone scrivono il registro nello stesso istante, vale l'ultima scrittura.
@@ -163,14 +168,36 @@ assistente  <-- MCP su stdin/stdout -->  ClashMcp.Server  <-- pipe locale -->  c
 - La **pipe** accetta solo l'utente corrente.
 - Il registro di un modello è un file JSON accanto al modello. Le esportazioni finiscono sempre nella cartella `clash-export` accanto al registro.
 
+## Cosa si sposta insieme
+
+Alzare o abbassare una canalina non riguarda solo la canalina. Lo spostamento sposta **tutto della stessa misura, come un corpo solo**: così le pendenze e le giunzioni tra gli elementi spostati restano come sono.
+
+L'assistente sceglie fin dove arrivare:
+
+| Seguito | Cosa prende |
+|---|---|
+| nessuno | solo gli elementi indicati per ID |
+| tratto | tubi, canali, passerelle e raccordi collegati, fino alla prossima derivazione |
+| collegati | anche oltre i T e le altre derivazioni; gli elementi fissati sopra, come le scatole di derivazione su una canalina; e quello che è collegato a quelli, come i tubi protettivi che partono dalle scatole, anche se non sono fissati alla canalina |
+| contesto | come sopra, più i pezzi di impianto solo appoggiati su un tratto che si sposta |
+
+Dove si ferma:
+
+- **Tratti nella direzione dello spostamento.** Una calata verticale, quando si alza una canalina, resta ferma e si allunga o si accorcia. La sua pendenza non cambia.
+- **Apparecchiature e terminali.** Un quadro, una pompa, una presa a parete restano dove sono.
+
+Dove un elemento fermo è collegato a qualcosa che si sposta e non può assorbire lo spostamento, il collegamento verrebbe tirato o staccato. Questi punti vengono elencati per ID, all'assistente e nella finestra di conferma in Revit, perché vanno guardati. Se sono molti, lo spostamento è la soluzione sbagliata.
+
+La finestra di conferma dice quanti elementi si spostano e perché: indicati, collegati, fissati sopra, appoggiati. Oltre 500 elementi lo spostamento viene rifiutato.
+
 ## Modelli condivisi e workset
 
 In un modello condiviso modificare un elemento significa prenderlo in prestito dal modello centrale, e nessun altro può toccarlo fino alla sincronizzazione. Clash-MCP ne tiene conto.
 
-- **Leggere non prende niente in prestito.** La ricerca, le esclusioni e lo spostamento provato non modificano il modello. La prova di spostamento è calcolata su una copia della geometria dell'elemento.
-- **Chi ha l'elemento.** Prima di proporre uno spostamento l'assistente vede il workset dell'elemento, se un'altra persona lo ha in prestito e se il modello centrale ne ha una versione più recente.
-- **Spostamento rifiutato in partenza.** Se l'elemento è di un altro, o la copia locale è indietro rispetto al centrale, lo spostamento vero viene rifiutato senza disturbare nessuno, e l'assistente dice chi lo ha o che serve sincronizzare.
-- **Spostamento con prestito dichiarato.** Se l'elemento è libero, la finestra di conferma in Revit dice che verrà preso in prestito a nome di chi conferma. Solo dopo il sì il componente chiede l'elemento al modello centrale e lo sposta. Se il centrale risponde che non è disponibile, non viene spostato niente.
+- **Leggere non prende niente in prestito.** La ricerca, le esclusioni e lo spostamento provato non modificano il modello. La prova di spostamento è calcolata su una copia della geometria degli elementi.
+- **Chi ha gli elementi.** Prima di proporre uno spostamento l'assistente vede i workset degli elementi, quali sono in prestito a un'altra persona e di quali il modello centrale ha una versione più recente.
+- **Spostamento rifiutato in partenza.** Se anche un solo elemento è di un altro, o la copia locale è indietro rispetto al centrale, lo spostamento vero viene rifiutato senza disturbare nessuno, e l'assistente dice chi ha cosa o che serve sincronizzare.
+- **Spostamento con prestito dichiarato.** Se gli elementi sono liberi, la finestra di conferma in Revit dice che verranno presi in prestito a nome di chi conferma. Solo dopo il sì il componente li chiede al modello centrale e li sposta. Se il centrale non li dà tutti, non viene spostato niente; quelli ottenuti restano in prestito fino alla sincronizzazione.
 - **Workset come disciplina.** Ogni elemento porta il nome del suo workset. Le interferenze si possono raggruppare per coppia di workset e le regole possono usare il campo `workset`.
 
 Il componente non sincronizza e non rilascia mai niente: lo fa la persona, come sempre.

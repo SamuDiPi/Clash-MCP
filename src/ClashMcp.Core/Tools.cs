@@ -184,7 +184,7 @@ public static class Tools
                 (s, a) => s.Groups(Filter(a), a.Str("by") ?? "element")),
 
             new("list_clashes",
-                "Clashes of the register in compact form, most severe first, in pages. Each has a stable key, state, severity and the rule that set it.",
+                "Clashes of the register in compact form, most severe first, in pages. Each has a stable key, state, severity, the rule that set it, and for both elements the id the modelling program knows them by. When you report a clash to the user always give both element ids: they use them to find the elements in the model.",
                 Schema(With(filter, ("offset", Num("First row, from 0.")), ("limit", Num("Rows per page, default 50, at most 200.")))),
                 (s, a) =>
                 {
@@ -290,22 +290,17 @@ public static class Tools
                 (s, a) => { s.WithdrawRule(a.Str("id") ?? ""); return new { withdrawn = true }; }),
 
             new("try_move",
-                "What would happen to the clashes of one element, in a test, if it were moved: which open clashes disappear, which stay, which new ones appear. Nothing changes in the model. Use it before suggesting a fix, so that you only suggest moves that do not create other clashes. Distances are in millimetres along the model axes (z is up). In a workshared model the trial is computed on a copy of the geometry, so nothing is borrowed from the central model, and the answer has 'edit': the workset of the element, who holds it (borrowedBy) and whether central is ahead (outOfDate). If someone else holds it, say who instead of proposing the move.",
-                Schema(Props(
-                    ("test", Str("Name of the test to check against.")),
-                    ("id", Num("Id of the element to move. It must be in the host model.")),
-                    ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z."))),
-                    "test", "id"),
-                (s, a) => s.TryMove(a.Str("test") ?? "", new ElementRef("", (long)(a.Number("id") ?? 0)), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0)),
+                "What would happen to the clashes of some elements, in a test, if they were moved together by the same distance: which open clashes disappear, which stay, which new ones appear. Nothing changes in the model. Use it before suggesting a fix, so that you only suggest moves that do not create other clashes. " +
+                "Everything moves as one rigid body, so slopes and the way pieces are joined are kept. A piece moved alone clashes with its own neighbours and bends what is joined to it: use 'follow' to take along what belongs with it. follow=connected is the usual choice: it goes through tees and other junctions, takes what is fixed on the moved elements (a junction box on a cable tray) and what is joined to that (the conduits leaving the box, even when they are not fixed on the tray), and stops at equipment and at straight pieces that run in the direction of the move, which take it up by getting longer or shorter without changing slope. follow=context also takes pieces that merely sit on a moved element. follow=run stops at the next junction. " +
+                "The answer has 'moved' (all the ids) and 'set': named, connected, hosted, nearby, then 'stretched' (pieces that stay and change length) and 'strained' (elements that stay although a moved piece is joined to them and cannot take the move up: there the joint is pulled or comes apart). Tell the user how many elements move and why, and name the strained ones by id: they must be looked at. If there are many strained ones, the move is the wrong fix. " +
+                "Distances are in millimetres along the model axes (z is up). In a workshared model the trial is computed on a copy of the geometry, so nothing is borrowed from the central model, and the answer has 'edit': the worksets, the elements other people hold (held) and those the central model has newer (outOfDate). If someone else holds one, say who instead of proposing the move.",
+                Schema(MoveProps(), "test"),
+                (s, a) => s.TryMove(a.Str("test") ?? "", MoveElements(a), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Str("follow") ?? "none")),
 
             new("apply_move",
-                "Moves one element of the host model. The user sees in the modelling program what the move does to the clashes and it is applied only if they agree. Call it only after try_move showed the move helps and after telling the user what you propose. Run the test again afterwards with onlyChanged. In a workshared model the element is borrowed from the central model in the user's name and stays so until they synchronise: tell them. The call is refused, without asking the user, when another person holds the element or the central model has a newer version of it.",
-                Schema(Props(
-                    ("test", Str("Name of the test to check against.")),
-                    ("id", Num("Id of the element to move.")),
-                    ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z."))),
-                    "test", "id"),
-                (s, a) => s.ApplyMove(a.Str("test") ?? "", new ElementRef("", (long)(a.Number("id") ?? 0)), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0)),
+                "Moves some elements of the host model together, as one change the user can undo in one step. Use the same elements and the same 'follow' as the try_move that showed the move helps. The user sees in the modelling program how many elements move and why, what the move does to the clashes and where it pulls on what stays, and it is applied only if they agree. Tell them first what you propose, with the ids. Run the test again afterwards with onlyChanged. In a workshared model the elements are borrowed from the central model in the user's name and stay so until they synchronise: tell them. The call is refused, without asking the user, when another person holds one of the elements or the central model has a newer version of one.",
+                Schema(MoveProps(), "test"),
+                (s, a) => s.ApplyMove(a.Str("test") ?? "", MoveElements(a), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Str("follow") ?? "none")),
 
             new("list_geometry_parts",
                 "The parts of the geometry of the elements of the given categories: the body, the solids of each subcategory, and the solids that a yes/no family parameter shows and hides (with how many elements have it on). Each comes with element count, average volume and the exclusion that names it. Use it when clashes look unreal: families often contain geometry that is not a physical object (coverage radius of a detector, clearance or maintenance zone, light cone), usually switched by a yes/no parameter. A part much larger than the body of its elements is a strong hint. Solids switched off and light sources are never checked.",
@@ -404,6 +399,23 @@ public static class Tools
         Level = a.Str("level"),
         Rule = a.Str("rule"),
     };
+
+    static JsonObject MoveProps() => Props(
+        ("test", Str("Name of the test to check against.")),
+        ("ids", new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "number" }, ["description"] = "Ids of the elements to move together. They must be in the host model." }),
+        ("id", Num("Id of a single element to move. Same as ids with one entry.")),
+        ("follow", Str("What moves along with the named elements: none (default), run, connected or context. See the description.")),
+        ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z.")));
+
+    /// <summary>The elements named by 'ids' and 'id', in the host model.</summary>
+    static List<ElementRef> MoveElements(JsonElement a)
+    {
+        var ids = new List<long>();
+        foreach (string text in a.List("ids"))
+            ids.Add(long.TryParse(text, out long id) ? id : throw new ArgumentException($"'{text}' is not an element id."));
+        if (a.Number("id") is double one) ids.Add((long)one);
+        return ids.Distinct().Select(id => new ElementRef("", id)).ToList();
+    }
 
     /// <summary>A picture goes to the assistant inside the answer: past this size it would not fit.</summary>
     const int MaxImageBytes = 700_000;

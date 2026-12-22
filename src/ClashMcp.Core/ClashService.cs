@@ -38,10 +38,14 @@ public sealed class RunSummary
     public int RelatedSkipped { get; set; }
 }
 
-/// <summary>What moving one element would do to its clashes in a test.</summary>
+/// <summary>What moving some elements together would do to their clashes in a test.</summary>
 public sealed class MoveOutcome
 {
-    /// <summary>Keys of the open clashes of the element that would disappear.</summary>
+    /// <summary>Ids of all the elements moved together.</summary>
+    public List<long> Moved { get; set; } = new();
+    /// <summary>Why each element is among the moved ones, and where the move pulls on what stays. Null when only the named elements move.</summary>
+    public MoveSet? Set { get; set; }
+    /// <summary>Keys of the open clashes of the moved elements that would disappear.</summary>
     public List<string> Resolved { get; set; } = new();
     /// <summary>Clashes the move would create.</summary>
     public List<RawClash> Created { get; set; } = new();
@@ -50,7 +54,7 @@ public sealed class MoveOutcome
     public List<string>? Warnings { get; set; }
     public bool Applied { get; set; }
     public string? UserDecision { get; set; }
-    /// <summary>Set in a workshared model: the workset of the element and who holds it.</summary>
+    /// <summary>Set in a workshared model: the worksets of the elements and who holds them.</summary>
     public EditStatus? Edit { get; set; }
 }
 
@@ -821,18 +825,35 @@ public sealed class ClashService
         foreach (Clash c in _data.Clashes.Where(c => c.Status != ClashStatus.Resolved)) RuleEngine.Classify(c, _data.Rules);
     }
 
-    // ---- moving an element ---------------------------------------------
+    // ---- moving elements ----------------------------------------------
 
-    /// <summary>What moving an element would do to its clashes in a test. Nothing changes in the model.</summary>
-    public MoveOutcome TryMove(string testName, ElementRef element, double dxMm, double dyMm, double dzMm)
+    /// <summary>More than this in one move is a redesign, not a fix, and is refused.</summary>
+    public const int MaxMoved = 500;
+
+    public static readonly string[] FollowModes = { "none", "run", "connected", "context" };
+
+    /// <summary>What moving the elements together would do to their clashes in a test. Nothing changes in the model.</summary>
+    public MoveOutcome TryMove(string testName, IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow = "none")
     {
         Sync();
-        return Trial(testName, element, dxMm, dyMm, dzMm);
+        return Trial(testName, elements, dxMm, dyMm, dzMm, follow);
     }
 
-    MoveOutcome Trial(string testName, ElementRef element, double dxMm, double dyMm, double dzMm)
+    MoveOutcome Trial(string testName, IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow)
     {
         if (dxMm == 0 && dyMm == 0 && dzMm == 0) throw new ArgumentException("The move is zero.");
+        follow = (follow ?? "none").Trim().ToLowerInvariant();
+        if (!FollowModes.Contains(follow)) throw new ArgumentException("follow must be none, run, connected or context.");
+        List<ElementRef> moved = elements.Distinct().ToList();
+        if (moved.Count == 0) throw new ArgumentException("Give the id of at least one element to move.");
+        MoveSet? set = null;
+        if (follow != "none")
+        {
+            set = _source.Together(moved, dxMm, dyMm, dzMm, follow, MaxMoved);
+            moved = set.All().Select(id => new ElementRef("", id)).ToList();
+        }
+        if (moved.Count > MaxMoved)
+            throw new ArgumentException($"More than {MaxMoved} elements would move together: that is a redesign, not a fix. Use a narrower follow, or give the ids of the ones to move.");
         TestDefinition test;
         var options = new SearchOptions();
         lock (_lock)
@@ -840,14 +861,21 @@ public sealed class ClashService
             test = Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.");
             options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
         }
-        SearchResult after = _source.TryMove(element, dxMm, dyMm, dzMm, test, options);
-        EditStatus edit = _source.EditState(element);
+        SearchResult after = _source.TryMove(moved, dxMm, dyMm, dzMm, test, options);
+        EditStatus edit = _source.EditState(moved);
         lock (_lock)
         {
-            bool Is(ElementInfo e) => e.Id == element.Id && string.Equals(e.Document, element.Document, StringComparison.OrdinalIgnoreCase);
+            var ids = moved.Select(m => (m.Document.ToLowerInvariant(), m.Id)).ToHashSet();
+            bool Is(ElementInfo e) => ids.Contains((e.Document.ToLowerInvariant(), e.Id));
             HashSet<string> current = _data.Clashes.Where(c => c.Test == test.Name && c.Status != ClashStatus.Resolved && (Is(c.A) || Is(c.B)))
                                            .Select(c => c.Key).ToHashSet();
-            var outcome = new MoveOutcome { Warnings = after.Warnings.Count > 0 ? after.Warnings : null, Edit = edit.Shared ? edit : null };
+            var outcome = new MoveOutcome
+            {
+                Moved = moved.Select(m => m.Id).ToList(),
+                Set = set,
+                Warnings = after.Warnings.Count > 0 ? after.Warnings : null,
+                Edit = edit.Shared ? edit : null,
+            };
             var still = new HashSet<string>();
             foreach (RawClash r in after.Clashes.Where(r => Counts(test, r)))
             {
@@ -861,18 +889,19 @@ public sealed class ClashService
         }
     }
 
-    /// <summary>Moves an element after showing the person at the model what the move does to its clashes.</summary>
-    public MoveOutcome ApplyMove(string testName, ElementRef element, double dxMm, double dyMm, double dzMm)
+    /// <summary>Moves the elements together after showing the person at the model what the move does to their clashes.</summary>
+    public MoveOutcome ApplyMove(string testName, IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow = "none")
     {
         Sync();
-        MoveOutcome outcome = Trial(testName, element, dxMm, dyMm, dzMm);
-        // Someone else holds the element, or central is ahead: there is nothing to ask the person yet.
+        MoveOutcome outcome = Trial(testName, elements, dxMm, dyMm, dzMm, follow);
+        // Someone else holds an element, or central is ahead: there is nothing to ask the person yet.
         if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
-        Decision decision = _approver.ConfirmMove(element, dxMm, dyMm, dzMm, outcome);
+        List<ElementRef> moved = outcome.Moved.Select(id => new ElementRef("", id)).ToList();
+        Decision decision = _approver.ConfirmMove(moved, dxMm, dyMm, dzMm, outcome);
         outcome.UserDecision = decision.ToString();
         if (decision == Decision.Approved)
         {
-            _source.Move(element, dxMm, dyMm, dzMm);
+            _source.Move(moved, dxMm, dyMm, dzMm);
             outcome.Applied = true;
         }
         return outcome;

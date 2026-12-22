@@ -354,33 +354,105 @@ public class ConnectorTests
         beam.Workset = "Strutture";
         source.Next = new() { Raw(pipe, beam) };
         service.RunTest("pipes-beams", 10);
-        var move = new ElementRef("", 1);
+        var move = new[] { new ElementRef("", 1) };
 
         // A model that is not workshared says nothing about worksets.
         Assert.Null(service.TryMove("pipes-beams", move, 100, 0, 0).Edit);
 
         // Held by someone else: the trial still answers and says who, the real move is refused before asking anybody.
-        source.Edit = new EditStatus { Shared = true, Workset = "Meccanico", BorrowedBy = "maria" };
+        source.Edit = new EditStatus { Shared = true, Worksets = { "Meccanico" }, Held = { new HeldElement(1, "maria") } };
         MoveOutcome trial = service.TryMove("pipes-beams", move, 100, 0, 0);
-        Assert.Equal(("Meccanico", "maria"), (trial.Edit!.Workset, trial.Edit.BorrowedBy));
+        Assert.Equal(("Meccanico", "maria"), (trial.Edit!.Worksets.Single(), trial.Edit.Held.Single().By));
         Assert.Single(trial.Resolved);
         InvalidOperationException held = Assert.Throws<InvalidOperationException>(() => service.ApplyMove("pipes-beams", move, 100, 0, 0));
-        Assert.Contains("maria", held.Message);
+        Assert.Contains("element 1 by maria", held.Message);
         Assert.Equal(0, approver.Asked);
         Assert.Null(source.Moved);
 
         // Central is ahead: synchronise first.
-        source.Edit = new EditStatus { Shared = true, Workset = "Meccanico", OutOfDate = true };
+        source.Edit = new EditStatus { Shared = true, Worksets = { "Meccanico" }, OutOfDate = { 1 } };
         Assert.Contains("synchronise", Assert.Throws<InvalidOperationException>(() => service.ApplyMove("pipes-beams", move, 100, 0, 0)).Message);
         Assert.Equal(0, approver.Asked);
 
         // Free: the person is asked, knowing the element will be borrowed, and then it moves.
-        source.Edit = new EditStatus { Shared = true, Workset = "Meccanico" };
+        source.Edit = new EditStatus { Shared = true, Worksets = { "Meccanico" } };
         MoveOutcome applied = service.ApplyMove("pipes-beams", move, 100, 0, 0);
         Assert.True(applied.Applied);
         Assert.Equal(1, approver.Asked);
-        Assert.Equal("Meccanico", approver.LastMove!.Edit!.Workset);
+        Assert.Equal("Meccanico", approver.LastMove!.Edit!.Worksets.Single());
         Assert.NotNull(source.Moved);
+    }
+
+    [Fact]
+    public async Task Several_elements_move_together_with_what_belongs_to_them()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo tray = El(1, "Pipes"), elbow = El(2, "Pipes"), box = El(3, "Pipes");
+        ElementInfo beam = El(10, "Structural Framing"), wall = El(20, "Walls");
+        source.Next = new() { Raw(tray, beam), Raw(elbow, beam), Raw(box, beam), Raw(El(9, "Pipes"), beam) };
+        service.RunTest("pipes-beams", 10);
+        source.Runs[1] = new long[] { 2 };       // joined to the tray
+        source.HostedOn[1] = new long[] { 3 };   // a box fixed on the tray
+        source.Strained = new() { 77 };          // a device that stays, with a moved conduit joined to it
+        // Moved together they all miss the beam; the box now touches a wall.
+        source.AfterMove = new() { Raw(box, wall) };
+        var one = new[] { new ElementRef("", 1) };
+
+        // Alone, only the clash of that one element is judged, and nothing is said about a set.
+        MoveOutcome alone = service.TryMove("pipes-beams", one, 0, 0, 200);
+        Assert.Equal(new long[] { 1 }, alone.Moved);
+        Assert.Null(alone.Set);
+        Assert.Single(alone.Resolved);
+
+        // By ids: the clashes of every moved element are judged, those of other elements are left alone.
+        MoveOutcome both = service.TryMove("pipes-beams", new[] { new ElementRef("", 1), new ElementRef("", 2), new ElementRef("", 1) }, 0, 0, 200);
+        Assert.Equal(new long[] { 1, 2 }, both.Moved);
+        Assert.Equal(2, both.Resolved.Count);
+
+        // Up to the next junction: what is joined, not what is fixed on it.
+        MoveOutcome run = service.TryMove("pipes-beams", one, 0, 0, 200, "run");
+        Assert.Equal(new long[] { 1, 2 }, run.Moved);
+
+        // With everything that belongs to it: the answer says why each element moves and where the move pulls.
+        MoveOutcome whole = service.TryMove("pipes-beams", one, 0, 0, 200, "Connected");
+        Assert.Equal("connected", source.LastFollow);
+        Assert.Equal(new long[] { 1, 2, 3 }, whole.Moved);
+        Assert.Equal((1, 1, 1), (whole.Set!.Named.Count, whole.Set.Connected.Count, whole.Set.Hosted.Count));
+        Assert.Equal(77, Assert.Single(whole.Set.Strained));
+        Assert.Equal(3, whole.Resolved.Count);
+        Assert.Equal(20, Assert.Single(whole.Created).B.Id);
+        Assert.Equal(3, source.LastTried.Count);
+        Assert.Throws<ArgumentException>(() => service.TryMove("pipes-beams", one, 0, 0, 200, "everything"));
+
+        // Through the tools, as the assistant asks it, and applied as one change after one question.
+        string pipeName = "clash-mcp-test-" + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        Task host = Pipe.Host(pipeName, service, stop.Token);
+        JsonElement Args(object o) => JsonDocument.Parse(JsonSerializer.Serialize(o)).RootElement;
+        JsonElement tried = JsonDocument.Parse(Pipe.Call(pipeName, "try_move", Args(new { test = "pipes-beams", ids = new[] { 1, 2 }, dzMm = 200 })).Json).RootElement;
+        Assert.Equal(2, tried.GetProperty("moved").GetArrayLength());
+        JsonElement applied = JsonDocument.Parse(Pipe.Call(pipeName, "apply_move", Args(new { test = "pipes-beams", id = 1, follow = "connected", dzMm = 200 })).Json).RootElement;
+        Assert.True(applied.GetProperty("applied").GetBoolean());
+        Assert.Equal(1, applied.GetProperty("set").GetProperty("hosted").GetArrayLength());
+        Assert.Equal(1, approver.Asked);
+        Assert.Equal(3, approver.LastMove!.Set!.All().Count);
+        Assert.Equal(new long[] { 1, 2, 3 }, source.MovedAll.Select(m => m.Id));
+        Assert.Throws<PipeException>(() => Pipe.Call(pipeName, "try_move", Args(new { test = "pipes-beams", dzMm = 200 })));
+        stop.Cancel();
+        await host;
+
+        // Too much to be a fix: refused.
+        source.Runs[1] = Enumerable.Range(100, ClashService.MaxMoved + 1).Select(i => (long)i).ToArray();
+        Assert.Throws<ArgumentException>(() => service.TryMove("pipes-beams", one, 0, 0, 200, "connected"));
+    }
+
+    [Fact]
+    public void The_assistant_is_told_to_name_elements_by_their_id()
+    {
+        var server = new McpServer((tool, args, progress) => new ToolAnswer("{}"));
+        string init = server.Handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}")!;
+        Assert.Contains("give the element ids", init);
+        Assert.All(Prompts.All, p => Assert.Contains("ID di Revit", p.Fill(p.Arguments.Where(a => a.Required).ToDictionary(a => a.Name, a => "x"))));
     }
 
     [Fact]

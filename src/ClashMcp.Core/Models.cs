@@ -44,29 +44,63 @@ public sealed class ElementInfo
 public sealed record ElementRef(string Document, long Id);
 
 /// <summary>
-/// Whether an element can be changed now. In a workshared model changing an element borrows it
+/// The elements that move together, and why each is there. Everything in it moves by the same
+/// distance, as one rigid body, so that nothing in it bends, changes slope or leaves what it is fixed to.
+/// </summary>
+public sealed class MoveSet
+{
+    /// <summary>The elements the move was asked for.</summary>
+    public List<long> Named { get; set; } = new();
+    /// <summary>Joined to them through connectors: pipes, ducts, trays, conduits, fittings, junctions.</summary>
+    public List<long> Connected { get; set; } = new();
+    /// <summary>Fixed on an element that moves, like a junction box on a cable tray.</summary>
+    public List<long> Hosted { get; set; } = new();
+    /// <summary>Not fixed nor joined, but sitting on an element that moves.</summary>
+    public List<long> Nearby { get; set; } = new();
+    /// <summary>
+    /// Elements that stay where they are although something that moves is joined to them, and that
+    /// cannot take up the move by getting longer or shorter: there the joint is pulled or comes apart.
+    /// </summary>
+    public List<long> Strained { get; set; } = new();
+    /// <summary>
+    /// Straight pieces that stay where they are and take up the move by getting longer or shorter,
+    /// because they run in the direction of the move. Their slope does not change.
+    /// </summary>
+    public List<long> Stretched { get; set; } = new();
+
+    public List<long> All() => Named.Concat(Connected).Concat(Hosted).Concat(Nearby).Distinct().ToList();
+}
+
+/// <summary>An element that another person holds in the central model.</summary>
+public sealed record HeldElement(long Id, string By);
+
+/// <summary>
+/// Whether some elements can be changed now. In a workshared model changing an element borrows it
 /// from the central model in the name of the person who changes it, until they synchronise.
 /// </summary>
 public sealed class EditStatus
 {
     /// <summary>True when the model is workshared. When false nothing else matters.</summary>
     public bool Shared { get; set; }
-    public string? Workset { get; set; }
-    /// <summary>The other person who holds the element or its workset. Null when nobody else does.</summary>
-    public string? BorrowedBy { get; set; }
-    /// <summary>True when the person at the model already holds the element: changing it borrows nothing new.</summary>
-    public bool BorrowedByMe { get; set; }
-    /// <summary>True when the central model has a newer version of the element, or no longer has it.</summary>
-    public bool OutOfDate { get; set; }
+    /// <summary>The worksets the elements are in.</summary>
+    public List<string> Worksets { get; set; } = new();
+    /// <summary>The elements another person holds, directly or through their workset.</summary>
+    public List<HeldElement> Held { get; set; } = new();
+    /// <summary>The elements of which the central model has a newer version, or which it no longer has.</summary>
+    public List<long> OutOfDate { get; set; } = new();
+    /// <summary>True when the person at the model already holds every element: changing them borrows nothing new.</summary>
+    public bool AllBorrowedByMe { get; set; }
 
-    /// <summary>Why the element cannot be changed now, or null when it can.</summary>
+    /// <summary>Why the elements cannot be changed now, or null when they can.</summary>
     public string? Blocked()
     {
         if (!Shared) return null;
-        if (BorrowedBy is not null)
-            return $"The element is held by {BorrowedBy} in the central model{(Workset is null ? "" : $" (workset '{Workset}')")}: it cannot be changed until they synchronise and release it. Tell the user who holds it.";
-        if (OutOfDate)
-            return "The central model has a newer version of this element: the user must synchronise with central before it can be changed.";
+        if (Held.Count > 0)
+            return "Held by other people in the central model: " +
+                   string.Join(", ", Held.Take(8).Select(h => $"element {h.Id} by {h.By}")) + (Held.Count > 8 ? $" and {Held.Count - 8} more" : "") +
+                   ". They cannot be changed until those people synchronise and release them. Tell the user who holds what; nothing was asked to them.";
+        if (OutOfDate.Count > 0)
+            return $"The central model has a newer version of {(OutOfDate.Count == 1 ? "element " + OutOfDate[0] : OutOfDate.Count + " of these elements")}: the user must synchronise with central before the change.";
         return null;
     }
 }
