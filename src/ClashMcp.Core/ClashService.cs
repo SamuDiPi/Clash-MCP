@@ -267,8 +267,12 @@ public sealed class ClashService
         if (test.CategoriesA.Count == 0 || test.CategoriesB.Count == 0)
             throw new ArgumentException("The test needs at least one category on each side.");
         if (test.MinVolumeCm3 < 0) throw new ArgumentException("The tolerance cannot be negative.");
+        if (string.Equals(test.Name.Trim(), BuriedTest, StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException($"The name '{BuriedTest}' is kept for the check of buried networks: change its limits with set_buried_settings.");
         test.Kind = test.Kind.Trim().ToLowerInvariant();
         if (test.Kind is not ("hard" or "clearance")) throw new ArgumentException("kind must be hard or clearance.");
+        test.Phase = string.IsNullOrWhiteSpace(test.Phase) ? null : test.Phase.Trim();
+        test.PhaseFilter = string.IsNullOrWhiteSpace(test.PhaseFilter) ? null : test.PhaseFilter.Trim();
         if (test.Kind == "clearance" && test.ClearanceMm is not > 0)
             throw new ArgumentException("A clearance test needs clearanceMm, the depth of the free space in front of the elements of side A.");
         if (test.Kind == "hard") test.ClearanceMm = null;
@@ -320,6 +324,7 @@ public sealed class ClashService
         lock (_lock)
         {
             test = Find(name) ?? throw new KeyNotFoundException($"No test named '{name}'.");
+            if (test.Kind == "buried") throw new InvalidOperationException("This is the check of the buried networks: run it with check_buried.");
             options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
         }
         run.Test = test.Name;
@@ -426,7 +431,8 @@ public sealed class ClashService
         foreach (RawClash r in found.Clashes)
         {
             if (!Counts(test, r, summary)) continue;
-            string key = Clash.MakeKey(test.Name, r.A, r.B);
+            // Two measures on the same element (too shallow and too flat) are two entries.
+            string key = Clash.MakeKey(r.Finding is null ? test.Name : test.Name + "/" + r.Finding.Kind, r.A, r.B);
             if (!seen.Add(key)) continue;
             if (byKey.TryGetValue(key, out Clash? clash))
             {
@@ -443,6 +449,7 @@ public sealed class ClashService
             clash.VolumeCm3 = r.VolumeCm3; clash.X = r.X; clash.Y = r.Y; clash.Z = r.Z;
             clash.Verified = r.Verified;
             clash.Relation = r.Relation;
+            clash.Finding = r.Finding;
             clash.LastSeen = now;
             if (!r.Verified) summary.Unverified++;
         }
@@ -1054,7 +1061,8 @@ public sealed class ClashService
 
     // ---- buried networks ----------------------------------------------
 
-    List<BuriedFinding> _buriedLast = new();
+    /// <summary>The findings on buried networks are filed in the register under this test.</summary>
+    public const string BuriedTest = "interrati";
 
     public BuriedSettings? GetBuriedSettings()
     {
@@ -1080,7 +1088,12 @@ public sealed class ClashService
         return (settings, decision.ToString(), true);
     }
 
-    /// <summary>Checks the buried networks against the approved limits. Nothing changes in the model.</summary>
+    /// <summary>
+    /// Checks the buried networks against the approved limits and files what is out of them in the
+    /// register, under the test of the buried networks: there each finding has a state, a severity,
+    /// a note and an assignee like any clash, and is closed by itself when it is no longer found.
+    /// Nothing changes in the model.
+    /// </summary>
     public BuriedReport CheckBuried(string? kind = null, int limit = 50)
     {
         Sync();
@@ -1091,7 +1104,7 @@ public sealed class ClashService
         BuriedModel model = _source.ReadBuried(settings);
         var report = new BuriedReport
         {
-            At = DateTime.UtcNow, Runs = model.Runs.Count, Chambers = model.Chambers.Count,
+            At = DateTime.UtcNow, Runs = model.Runs.Count, Chambers = model.Chambers.Count, Test = BuriedTest,
             Networks = model.Runs.Select(r => r.Network).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList(),
             Warnings = model.Warnings.ToList(),
         };
@@ -1101,23 +1114,42 @@ public sealed class ClashService
         int noGround = settings.MinCoverMm.Count == 0 ? 0 : model.Runs.Count(r => r.CoverMm is null);
         if (noGround > 0)
             report.Warnings.Add($"{noGround} pieces have no ground above them in the model, so their depth could not be measured.");
-        if (settings.MaxPullLengthM is not null || settings.MaxBends is not null)
-        {
-            if (model.Chambers.Count == 0) report.Warnings.Add("No chamber was found: stretches were measured from end to end of each line.");
-        }
+        if ((settings.MaxPullLengthM is not null || settings.MaxBends is not null) && model.Chambers.Count == 0)
+            report.Warnings.Add("No chamber was found: stretches were measured from end to end of each line.");
+
         lock (_lock)
         {
-            HashSet<string> then = _data.BuriedKeys.ToHashSet(), now = findings.Select(f => f.Key).ToHashSet();
-            if (_data.BuriedCheckedAt is not null)
+            TestDefinition? test = Find(BuriedTest);
+            if (test is null) _data.Tests.Add(test = new TestDefinition { Name = BuriedTest });
+            test.Kind = "buried";
+            test.CategoriesA = settings.Categories.ToList();
+            test.CategoriesB = settings.Categories.ToList();
+            test.Level = settings.Level;
+            test.IncludeLinks = settings.IncludeLinks;
+            test.MinVolumeCm3 = 0;
+            var found = new SearchResult
             {
-                foreach (BuriedFinding f in findings) f.New = !then.Contains(f.Key);
-                report.New = findings.Count(f => f.New);
-                report.Gone = then.Count(k => !now.Contains(k));
+                Clashes = findings.Select(f => new RawClash
+                {
+                    A = f.First, B = f.Last, X = f.X, Y = f.Y, Z = f.Z,
+                    Finding = new FindingInfo { Kind = f.Kind, Measured = f.Measured, Required = f.Required, Unit = f.Unit, LengthM = f.LengthM },
+                }).ToList(),
+            };
+            RunSummary summary = Merge(test, found);
+            Dictionary<string, Clash> filed = _data.Clashes.Where(c => c.Test == test.Name).ToDictionary(c => c.Key);
+            foreach (BuriedFinding f in findings)
+            {
+                // From here on the finding is known by the key it has in the register.
+                f.Key = Clash.MakeKey(test.Name + "/" + f.Kind, f.First, f.Last);
+                if (!filed.TryGetValue(f.Key, out Clash? clash)) continue;
+                f.New = clash.Status == ClashStatus.New;
+                f.Status = clash.Status.ToString();
+                f.Severity = clash.Severity.ToString();
             }
-            _data.BuriedKeys = now.OrderBy(k => k, StringComparer.Ordinal).ToList();
-            _data.BuriedCheckedAt = report.At;
+            report.New = summary.New;
+            report.Gone = summary.Resolved;
+            report.Reopened = summary.Reopened;
             Save();
-            _buriedLast = findings;
         }
         report.Total = findings.Count;
         report.ByKind = findings.GroupBy(f => f.Kind).ToDictionary(g => g.Key, g => g.Count());
@@ -1125,19 +1157,55 @@ public sealed class ClashService
         return report;
     }
 
-    /// <summary>Shows the elements of a finding of the last check of the buried networks.</summary>
-    public (int Elements, ViewImage? Image) ShowBuried(string key, bool sectionBox, bool image = false)
+    // ---- openings ------------------------------------------------------
+
+    /// <summary>The holes to ask for: the open crossings of structure, slabs and walls, by the element crossed.</summary>
+    public OpeningList ListOpenings(string? testName = null, double? marginMm = null)
     {
+        if (marginMm < 0) throw new ArgumentException("marginMm cannot be negative.");
         Sync();
-        List<ElementRef> elements;
         lock (_lock)
         {
-            BuriedFinding finding = _buriedLast.FirstOrDefault(f => f.Key == key)
-                ?? throw new KeyNotFoundException("No finding with this key in the last check of the buried networks. Run check_buried again.");
-            elements = finding.Elements.Select(e => new ElementRef(e.Document, e.Id)).ToList();
+            string? test = testName is null ? null : (Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.")).Name;
+            return Openings.From(_data.Clashes.Where(c => test is null || c.Test == test), marginMm);
         }
-        ViewImage? picture = _source.Show(elements, sectionBox, image ? ImageKind.Jpeg : ImageKind.None);
-        return (elements.Count, picture);
+    }
+
+    public (string Path, int Rows) ExportOpenings(string fileName, string? testName = null, double? marginMm = null)
+    {
+        OpeningList list = ListOpenings(testName, marginMm);
+        lock (_lock)
+        {
+            string path = ExportPath(fileName, ".csv");
+            var sb = new StringBuilder();
+            sb.AppendLine("hostKind;hostId;hostCategory;hostName;hostDocument;hostLevel;xM;yM;zM;throughId;throughCategory;throughName;throughSystem;throughDocument;shape;sizeMm;widthMm;heightMm;openingMm;openingWidthMm;openingHeightMm;severity;status;assignee;key");
+            int rows = 0;
+            foreach (OpeningGroup g in list.Groups)
+                foreach (Opening o in g.Openings)
+                {
+                    sb.AppendJoin(';', new[]
+                    {
+                        g.HostKind, g.Host.Id.ToString(), g.Host.Category, g.Host.Name, g.Host.Document, g.Host.Level,
+                        Number(o.X), Number(o.Y), Number(o.Z),
+                        o.Through.Id.ToString(), o.Through.Category, o.Through.Name, o.Through.System, o.Through.Document,
+                        o.Shape, Number(o.SizeMm), Number(o.WidthMm), Number(o.HeightMm), Number(o.OpeningMm), Number(o.OpeningWidthMm), Number(o.OpeningHeightMm),
+                        o.Severity.ToString(), o.Status.ToString(), o.Assignee, o.Key,
+                    }.Select(Cell));
+                    sb.AppendLine();
+                    rows++;
+                }
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            return (path, rows);
+        }
+
+        static string? Number(double? v) => v?.ToString("0.##", CultureInfo.InvariantCulture);
+        static string Cell(string? s)
+        {
+            s ??= "";
+            // A leading = + - @ would be read as a formula by a spreadsheet.
+            if (s.Length > 0 && "=+-@".Contains(s[0])) s = "'" + s;
+            return s.IndexOfAny(new[] { ';', '"', '\n', '\r' }) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
+        }
     }
 
     // ---- non-physical geometry -----------------------------------------
@@ -1316,7 +1384,7 @@ public sealed class ClashService
             string path = ExportPath(fileName, ".csv");
             List<Clash> rows = Select(filter);
             var sb = new StringBuilder();
-            sb.AppendLine("key;test;status;severity;rule;group;level;volumeCm3;verified;aId;aCategory;aName;aSystem;aDocument;bId;bCategory;bName;bSystem;bDocument;note;assignee;firstSeen;lastSeen");
+            sb.AppendLine("key;test;status;severity;rule;group;level;volumeCm3;verified;aId;aCategory;aName;aSystem;aDocument;bId;bCategory;bName;bSystem;bDocument;note;assignee;firstSeen;lastSeen;finding");
             foreach (Clash c in rows)
             {
                 sb.AppendJoin(';', new[]
@@ -1325,7 +1393,7 @@ public sealed class ClashService
                     c.VolumeCm3.ToString("0.##", CultureInfo.InvariantCulture), c.Verified ? "yes" : "no",
                     c.A.Id.ToString(), c.A.Category, c.A.Name, c.A.System, c.A.Document,
                     c.B.Id.ToString(), c.B.Category, c.B.Name, c.B.System, c.B.Document,
-                    c.Note, c.Assignee, c.FirstSeen.ToString("s"), c.LastSeen.ToString("s"),
+                    c.Note, c.Assignee, c.FirstSeen.ToString("s"), c.LastSeen.ToString("s"), c.Finding?.Text(),
                 }.Select(Cell));
                 sb.AppendLine();
             }

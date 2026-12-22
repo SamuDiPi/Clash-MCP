@@ -115,6 +115,16 @@ public static class Prompts
             " 4) Chiedimi quali regole applicare e applicale tutte insieme: le confermo io, una volta sola, nella finestra del programma." +
             " 5) Dimmi quante interferenze hanno cambiato gravità e quante restano da classificare, con gli ID delle più gravi."),
 
+        new("richiesta-fori", "Prepara la richiesta fori",
+            "Elenca gli attraversamenti di travi, pilastri, solai e pareti da mandare a strutturista e architetto.",
+            "Aiutami a preparare la richiesta fori." + Ground +
+            " 1) Controlla quando sono stati lanciati l'ultima volta i controlli tra impianti e strutture e tra impianti ed edile: se mancano o sono vecchi dimmelo e chiedimi se rilanciarli." +
+            " 2) Chiedimi quanto margine lasciare intorno a ogni impianto: non proporlo tu. Se non te lo do, elenca solo le dimensioni degli impianti." +
+            " 3) Leggi gli attraversamenti e dimmi quanti sono, divisi tra strutture, solai e pareti, e quali elementi ne hanno di più, con gli ID." +
+            " 4) Per le strutture elencameli tutti: elemento attraversato, impianto che lo attraversa, dimensione, quota. Segnalami quelli vicini tra loro nello stesso elemento, che converrebbe unire in un'asola sola." +
+            " 5) Dimmi cosa non è stato possibile leggere e perché." +
+            " 6) Chiedimi se esportare la tabella da mandare agli altri progettisti."),
+
         new("controllo-interrati", "Controlla le reti interrate",
             "Controlla distanze tra reti, profondità di posa, pendenze e tratte tra pozzetti dei tubi interrati.",
             "Aiutami a controllare le reti interrate del modello." + Ground +
@@ -123,7 +133,7 @@ public static class Prompts
             " 3) Salva i limiti: li confermo io nella finestra del programma." +
             " 4) Esegui il controllo e dimmi quanti rilievi ci sono per tipo, quali sono nuovi rispetto all'ultima volta e quanti sono spariti; poi i dieci peggiori, ognuno con gli ID degli elementi, le reti, il valore misurato e quello richiesto." +
             " 5) Dimmi quali controlli sono stati saltati e perché, e cosa non è stato possibile misurare." +
-            " 6) Chiedimi se voglio vedere un rilievo nel modello. Per gli incroci con fondazioni e muri controterra proponimi un controllo di interferenze normale tra le categorie interrate e quelle strutturali."),
+            " 6) Ricordami che i rilievi sono nel registro sotto il controllo «interrati»: posso vederli nel modello, annotarli, assegnarli, accettarli ed esportarli come le altre interferenze. Chiedimi se voglio vederne uno. Per gli incroci con fondazioni e muri controterra proponimi un controllo di interferenze normale tra le categorie interrate e quelle strutturali."),
 
         new("risolvi-un-gruppo", "Proponi una soluzione per un gruppo",
             "Guarda un gruppo di interferenze, lo mostra e prova uno spostamento senza toccare il modello.",

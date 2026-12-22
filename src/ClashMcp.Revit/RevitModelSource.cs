@@ -159,6 +159,8 @@ public sealed class RevitModelSource : IModelSource
                      ?? e.get_Parameter(BuiltInParameter.RBS_DUCT_SYSTEM_TYPE_PARAM)?.AsValueString(),
             Workset = WorksetName(doc, e),
             SizeMm = SizeMm(e),
+            WidthMm = SideMm(e, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM),
+            HeightMm = SideMm(e, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM),
             IfcGuid = IfcGuidOf(doc, e),
         };
         AddParameters(info.Params, e, allParameters);
@@ -222,6 +224,10 @@ public sealed class RevitModelSource : IModelSource
         Parameter? p = e.get_Parameter(bip);
         return p is not null && p.HasValue && p.StorageType == StorageType.Double ? p.AsDouble() : null;
     }
+
+    /// <summary>One side of a rectangular duct or tray, or null for anything else.</summary>
+    static double? SideMm(Element e, BuiltInParameter duct, BuiltInParameter tray) =>
+        (Length(e, duct) ?? Length(e, tray)) is double feet ? Math.Round(feet * FeetToMm, 1) : null;
 
     /// <summary>Diameter of a round element, or the larger side of a rectangular one.</summary>
     static double? SizeMm(Element e)
@@ -295,6 +301,8 @@ public sealed class RevitModelSource : IModelSource
         public readonly Dictionary<(int, long, bool), Item?> Cache = new();
         public FamilySwitches? Switches;
         public int WithoutZone;
+        public PhaseView? Phase;
+        public bool PhaseRead;
         public double ClearanceFeet => (Test.ClearanceMm ?? 0) / FeetToMm;
         public bool IsClearance => Test.Kind == "clearance";
         public HashSet<string> NamesA => NameSet(Test.CategoriesA);
@@ -332,6 +340,8 @@ public sealed class RevitModelSource : IModelSource
         }
         else tracker?.FullSearchDone(doc, test.Name, startedAt);
 
+        if (run.Phase is not null)
+            run.Result.Warnings.Add($"The model was checked as the views show it: {run.Phase.Text}. {run.Phase.Hidden} elements demolished earlier, of a later phase or hidden by the phase filter were left out. Save the test with phase '*' to check every element.");
         if (run.WithoutZone > 0)
             run.Result.Warnings.Add($"{run.WithoutZone} elements of side A have no front to measure a clearance from (not a family instance, or facing up or down) and were not checked.");
         if (run.Switches is not null)
@@ -343,6 +353,11 @@ public sealed class RevitModelSource : IModelSource
     static List<Item> Items(Run run, HashSet<string> names, bool zone)
     {
         (double Low, double High)? band = run.Test.Level is null ? null : LevelBand(run.Doc, run.Test.Level);
+        if (!run.PhaseRead)
+        {
+            run.PhaseRead = true;
+            run.Phase = PhaseView.For(run.Doc, run.Test.Phase, run.Test.PhaseFilter, run.Result.Warnings);
+        }
         var items = new List<Item>();
         for (int p = 0; p < run.Parts.Count; p++)
         {
@@ -350,6 +365,7 @@ public sealed class RevitModelSource : IModelSource
             foreach (Element e in ElementsOf(part.Doc, names))
             {
                 run.Options.Cancel.ThrowIfCancellationRequested();
+                if (run.Phase is not null && !run.Phase.Shows(part.Doc, e)) continue;
                 (int, long, bool) key = (p, e.Id.Value, zone);
                 if (!run.Cache.TryGetValue(key, out Item? item))
                 {
@@ -1056,6 +1072,119 @@ public sealed class RevitModelSource : IModelSource
         }
     }
 
+    // ---- phases -----------------------------------------------------------
+
+    /// <summary>
+    /// The phase and the phase filter the project works with: the pair most views use. Not those of
+    /// the open view: a search must give the same answer whatever the person happens to be looking at.
+    /// </summary>
+    static (ElementId Phase, ElementId Filter)? PhaseInUse(Document doc)
+    {
+        return new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
+            .Select(PhaseOf).Where(p => p is not null).Select(p => p!.Value)
+            .GroupBy(p => (p.Phase.Value, p.Filter.Value))
+            .OrderByDescending(g => g.Count())
+            .Select(g => ((ElementId, ElementId)?)g.First()).FirstOrDefault();
+    }
+
+    /// <summary>
+    /// What the views of the project show: the elements that exist in a phase, as a phase filter presents
+    /// them. A search that looks at everything reports clashes with walls already demolished and with
+    /// installations not built yet.
+    /// </summary>
+    sealed class PhaseView
+    {
+        readonly Document _host;
+        readonly Phase _phase;
+        readonly PhaseFilter? _filter;
+        readonly Dictionary<string, ElementId?> _inLinks = new();
+        readonly HashSet<(string, long)> _hidden = new();
+
+        PhaseView(Document host, Phase phase, PhaseFilter? filter)
+        {
+            _host = host; _phase = phase; _filter = filter;
+            Text = $"phase «{phase.Name}»" + (filter is null ? ", no phase filter" : $", phase filter «{filter.Name}»");
+        }
+
+        public string Text { get; }
+        public int Hidden => _hidden.Count;
+
+        /// <summary>Null when every element is to be checked, or when the project says nothing about phases.</summary>
+        public static PhaseView? For(Document doc, string? phaseName, string? filterName, List<string> warnings)
+        {
+            if (phaseName == "*") return null;
+            try
+            {
+                Phase? phase = null;
+                PhaseFilter? filter = null;
+                (ElementId Phase, ElementId Filter)? inUse = PhaseInUse(doc);
+                if (phaseName is not null)
+                {
+                    foreach (Phase p in doc.Phases)
+                        if (string.Equals(p.Name, phaseName, StringComparison.OrdinalIgnoreCase)) phase = p;
+                    if (phase is null)
+                    {
+                        warnings.Add($"The model has no phase named «{phaseName}»: every element was checked, whatever its phase.");
+                        return null;
+                    }
+                }
+                else phase = inUse is null ? null : doc.GetElement(inUse.Value.Phase) as Phase;
+                if (phase is null) return null;
+
+                if (filterName is not null)
+                {
+                    filter = new FilteredElementCollector(doc).OfClass(typeof(PhaseFilter)).Cast<PhaseFilter>()
+                        .FirstOrDefault(x => string.Equals(x.Name, filterName, StringComparison.OrdinalIgnoreCase));
+                    if (filter is null) warnings.Add($"The model has no phase filter named «{filterName}»: only what was demolished earlier or belongs to a later phase was left out.");
+                }
+                else filter = inUse is null ? null : doc.GetElement(inUse.Value.Filter) as PhaseFilter;
+                return new PhaseView(doc, phase, filter);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException e)
+            {
+                Log.Error("lettura delle fasi", e);
+                return null;
+            }
+        }
+
+        /// <summary>The phase of a linked model with the same name as ours. Without one, that model is not filtered.</summary>
+        ElementId? PhaseIn(Document doc)
+        {
+            if (ReferenceEquals(doc, _host) || doc.Equals(_host)) return _phase.Id;
+            string key = doc.PathName + "|" + doc.Title;
+            if (!_inLinks.TryGetValue(key, out ElementId? id))
+            {
+                id = null;
+                foreach (Phase p in doc.Phases)
+                    if (string.Equals(p.Name, _phase.Name, StringComparison.OrdinalIgnoreCase)) id = p.Id;
+                _inLinks[key] = id;
+            }
+            return id;
+        }
+
+        public bool Shows(Document doc, Element e)
+        {
+            bool shown = true;
+            try
+            {
+                if (PhaseIn(doc) is not ElementId phase) return true;
+                ElementOnPhaseStatus status = e.GetPhaseStatus(phase);
+                shown = status switch
+                {
+                    ElementOnPhaseStatus.None => true,                                   // an element that has no phases
+                    ElementOnPhaseStatus.Past or ElementOnPhaseStatus.Future => false,   // gone before, or not there yet
+                    _ => _filter is null || _filter.GetPhaseStatusPresentation(status) != PhaseStatusPresentation.DontShow,
+                };
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // An element that cannot say its phase is checked like any other.
+            }
+            if (!shown) _hidden.Add((doc.Title, e.Id.Value));
+            return shown;
+        }
+    }
+
     // ---- buried networks -------------------------------------------------
 
     /// <summary>The text of a parameter of the element or of its type, by name.</summary>
@@ -1174,12 +1303,14 @@ public sealed class RevitModelSource : IModelSource
         GroundFinder? ground = wantsCover && settings.Ground == "surface" ? GroundFinder.For(doc, settings, model.Warnings) : null;
         double? fixedGround = settings.Ground == "elevation" ? settings.GroundElevationMm / FeetToMm : null;
         int withoutNetwork = 0;
+        PhaseView? phases = PhaseView.For(doc, null, null, model.Warnings);
 
         foreach (ModelPart part in Parts(doc, settings.IncludeLinks))
         {
             foreach (Element e in ElementsOf(part.Doc, names))
             {
                 if (e is not MEPCurve || Ends(e) is not (XYZ from, XYZ to)) continue;
+                if (phases is not null && !phases.Shows(part.Doc, e)) continue;
                 if (!string.IsNullOrWhiteSpace(settings.FilterParameter) &&
                     ParamText(part.Doc, e, settings.FilterParameter!)?.Contains(settings.FilterContains ?? "", StringComparison.OrdinalIgnoreCase) != true) continue;
                 XYZ p0 = part.IsHost ? from : part.ToHost.OfPoint(from), p1 = part.IsHost ? to : part.ToHost.OfPoint(to);
@@ -1243,6 +1374,8 @@ public sealed class RevitModelSource : IModelSource
         }
         if (withoutNetwork > 0)
             model.Warnings.Add($"{withoutNetwork} pieces have no value in the parameter «{settings.NetworkParameter}»: their network was taken from the system name or from the category.");
+        if (phases is not null)
+            model.Warnings.Add($"The model was read as the views show it: {phases.Text}. {phases.Hidden} pieces demolished earlier, of a later phase or hidden by the phase filter were left out.");
         Log.Write($"interrati: {model.Runs.Count} tratti, {model.Chambers.Count} pozzetti");
         return model;
     });

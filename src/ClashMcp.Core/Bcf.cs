@@ -41,7 +41,7 @@ public static class BcfWriter
             description.AppendLine($"Test: {first.Test}");
             foreach (Clash c in topic)
                 description.AppendLine($"{c.Key}  {c.Severity}  {c.A.Label()} / {c.B.Label()}  {c.VolumeCm3.ToString("0.#", CultureInfo.InvariantCulture)} cm3" +
-                                       (c.Verified ? "" : "  (not verified)") + (c.Note is null ? "" : "  - " + c.Note));
+                                       (c.Verified ? "" : "  (not verified)") + (c.Finding is null ? "" : "  " + c.Finding.Text()) + (c.Note is null ? "" : "  - " + c.Note));
 
             var topicXml = new XElement("Topic",
                 new XAttribute("Guid", topicId),

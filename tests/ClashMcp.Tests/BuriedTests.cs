@@ -138,7 +138,7 @@ public class BuriedTests
 
         source.Buried = new BuriedModel { Runs = { Run(1, "E", 0, 0, 0, 1000, 0, 0, cover: 300), Run(2, "E", 0, 5000, 0, 1000, 5000, 0) } };
         BuriedReport first = service.CheckBuried();
-        Assert.Equal((2, 1, 0), (first.Runs, first.Total, first.New));
+        Assert.Equal((2, 1, 1), (first.Runs, first.Total, first.New));
         Assert.Equal(1, first.ByKind["cover"]);
         Assert.Equal(3, first.Skipped.Count);
         Assert.Contains(first.Warnings, w => w.StartsWith("1 pieces have no ground"));
@@ -149,8 +149,29 @@ public class BuriedTests
         Assert.Equal((1, 1, 1), (second.Total, second.New, second.Gone));
         Assert.True(second.Findings[0].New);
 
-        Assert.Equal(1, service.ShowBuried(second.Findings[0].Key, true).Elements);
-        Assert.Throws<KeyNotFoundException>(() => service.ShowBuried("nothing", true));
+        // The findings are in the register like any clash: a state, a rule, a note, a picture, an export.
+        List<Clash> filed = service.Query(new ClashFilter { Test = ClashService.BuriedTest });
+        Clash open = Assert.Single(filed);
+        Assert.Single(service.Query(new ClashFilter { Test = ClashService.BuriedTest, Statuses = new() { ClashStatus.Resolved } })); // the one of the first check, closed by itself
+        Assert.Equal(second.Findings[0].Key, open.Key);
+        Assert.Equal(("cover", 100, 600), (open.Finding!.Kind, open.Finding.Measured, open.Finding.Required));
+        Assert.Equal(2, open.A.Id);
+        Assert.True(service.Show(new[] { open.Key }, null, true).Elements > 0);
+
+        (Rule rule, _) = service.ProposeRule(new Rule
+        {
+            Name = "Tubo poco profondo", Reason = "La profondità di posa è sotto il minimo del progetto.", Severity = Severity.Major,
+            Conditions = { new Condition { Field = "finding", Op = "eq", Value = "cover" } },
+        }, "assistant");
+        service.RequestRuleApproval(rule.Id);
+        Assert.Equal(Severity.Major, service.Query(new ClashFilter { Test = ClashService.BuriedTest }).Single(c => c.Key == open.Key).Severity);
+        Assert.Equal("Major", service.CheckBuried().Findings[0].Severity);
+
+        // Two measures on one element are two entries; the test is run only by its own check and its name is kept.
+        service.SetBuriedSettings(new BuriedSettings { Categories = { "Conduits" }, MinCoverMm = { new NetworkLimit { Value = 600 } }, MinSlopePercent = { new NetworkLimit { Value = 1 } } });
+        Assert.Equal(2, service.CheckBuried().Findings.Count(x => x.Elements[0].Id == 2));
+        Assert.Throws<InvalidOperationException>(() => service.RunTest(ClashService.BuriedTest, 1));
+        Assert.Throws<ArgumentException>(() => service.SaveTest(new TestDefinition { Name = "Interrati", CategoriesA = { "a" }, CategoriesB = { "b" } }));
         Directory.Delete(source.Dir, true);
     }
 }

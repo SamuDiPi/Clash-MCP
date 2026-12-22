@@ -182,6 +182,24 @@ Il componente funziona con **Revit 2025 e successivi**, cioè le versioni che gi
 
 I registri delle interferenze (i file `.clash.json` accanto ai modelli, o in `Documenti\Clash-MCP`) non vengono toccati: sono il lavoro fatto, e si cancellano a mano se non servono più.
 
+## Fasi
+
+I controlli guardano il modello **come lo mostrano le viste del progetto**: stessa fase e stesso filtro delle fasi. Un elemento demolito in una fase precedente, o che appartiene a una fase successiva, non viene controllato: altrimenti uscirebbero interferenze con muri che non ci sono più o con impianti non ancora costruiti.
+
+- Fase e filtro sono la coppia più usata nelle viste del modello, così il risultato non dipende dalla vista che hai aperta. A ogni controllo l'assistente dice quali ha usato e quanti elementi ha lasciato fuori.
+- In un controllo si può indicare una fase e un filtro precisi per nome, oppure `*` per controllare tutti gli elementi qualunque sia la fase.
+- Per i modelli collegati vale la fase con lo stesso nome; se non c'è, quel modello viene controllato per intero.
+
+## Richiesta fori
+
+Ogni interferenza aperta tra una linea di impianto (canale, tubazione, passerella, tubo protettivo) e una trave, un pilastro, una fondazione, un solaio, una parete o un tetto è un foro che qualcuno deve approvare. Il comando pronto **Prepara la richiesta fori** li elenca raggruppati per elemento attraversato, le strutture per prime: cosa attraversa, dimensione, quota, ID.
+
+- **Il margine lo dai tu**: la dimensione del foro è quella dell'impianto più il margine su ogni lato. Senza margine vengono date solo le dimensioni degli impianti.
+- I contatti per costruzione (gravità trascurabile) restano fuori; gli attraversamenti accettati restano dentro, perché il foro serve lo stesso.
+- Si esporta in tabella (CSV), una riga per foro, da mandare a strutturista e architetto.
+- Non viene disegnato niente nel modello: è un elenco.
+- Per passerelle e canali larghezza e altezza vengono registrate dal prossimo controllo in poi: per gli attraversamenti trovati prima si conosce solo il lato maggiore.
+
 ## La vista del registro e le fasi
 
 La vista 3D che il registro crea per mostrare un'interferenza usa la **fase** e il **filtro delle fasi** del progetto: li prende dalla vista che hai aperta in quel momento. Se stai già guardando la vista del registro, la prima volta prende la coppia più usata nelle altre viste del modello, poi tiene quella che ha.
@@ -276,14 +294,13 @@ Come vengono riconosciute le cose:
 - **Terreno**: quello modellato sopra il tubo (superficie topografica, pavimentazioni), oppure una quota fissa.
 - **Pozzetti**: le famiglie con "pozzett" nel nome (o il testo che indichi).
 
-A ogni controllo l'assistente dice quali rilievi sono nuovi e quanti sono spariti rispetto alla volta prima. In Claude c'è il comando pronto **Controlla le reti interrate**.
+**I rilievi entrano nel registro**, sotto il controllo `interrati`: ognuno ha stato, gravità, nota e responsabile come le altre interferenze, si mostra nel modello, si accetta, si esporta in BCF e in tabella, e si chiude da solo quando al controllo successivo non c'è più. Le regole possono classificarli dal tipo di rilievo (campo `finding`). In Claude c'è il comando pronto **Controlla le reti interrate**.
 
 Limiti:
 
 - le distanze sono misurate tra i tratti rettilinei, dall'asse e dalle dimensioni esterne: i raccordi non vengono misurati;
 - il terreno viene cercato in una vista 3D del modello: quello nascosto in quella vista o di un'altra fase non viene visto;
 - la pendenza viene confrontata con il minimo, ma il verso dello scorrimento non è noto: una contropendenza regolare non viene riconosciuta;
-- i rilievi sugli interrati hanno un loro elenco e non entrano nel registro delle interferenze: niente stato, responsabile o note;
 - per gli incroci con fondazioni e muri controterra si usa un normale controllo di interferenze tra le categorie interrate e quelle strutturali;
 - dopo uno scavallo di un tubo interrato va rifatto il controllo, per vedere se la profondità è ancora rispettata.
 

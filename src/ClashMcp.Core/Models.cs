@@ -24,6 +24,9 @@ public sealed class ElementInfo
     public string? Workset { get; set; }
     /// <summary>Diameter, or the largest side of the cross-section.</summary>
     public double? SizeMm { get; set; }
+    /// <summary>The two sides of a rectangular cross-section. Null for a round one.</summary>
+    public double? WidthMm { get; set; }
+    public double? HeightMm { get; set; }
     /// <summary>
     /// The part of the element that takes part in the clash: "param:name" when the solid is
     /// switched by a yes/no parameter, otherwise its subcategory, null for the body of the
@@ -122,6 +125,21 @@ public sealed class RawClash
     /// or "hosted" (a device and the ceiling it is mounted in). Left out unless the test asks for them.
     /// </summary>
     public string? Relation { get; set; }
+    /// <summary>Set when this is not an overlap but a measure out of its limit, like a buried pipe too shallow.</summary>
+    public FindingInfo? Finding { get; set; }
+}
+
+/// <summary>A measure out of its limit: what was measured and what was asked.</summary>
+public sealed class FindingInfo
+{
+    /// <summary>crossing, parallel, cover, slope, pull, bends.</summary>
+    public string Kind { get; set; } = "";
+    public double Measured { get; set; }
+    public double Required { get; set; }
+    public string Unit { get; set; } = "mm";
+    public double? LengthM { get; set; }
+
+    public string Text() => $"{Kind}: {Measured:0.##} {Unit} (limit {Required:0.##} {Unit})" + (LengthM is double m ? $", for {m:0.##} m" : "");
 }
 
 public enum ClashStatus { New, Active, Resolved, Approved }
@@ -140,6 +158,8 @@ public sealed class Clash
     public double Z { get; set; }
     public bool Verified { get; set; } = true;
     public string? Relation { get; set; }
+    /// <summary>Set when this is not an overlap but a measure out of its limit.</summary>
+    public FindingInfo? Finding { get; set; }
     public ClashStatus Status { get; set; }
     public Severity Severity { get; set; }
     /// <summary>The approved rule that set the severity, if any.</summary>
@@ -187,6 +207,14 @@ public sealed class TestDefinition
     public double? ClearanceMm { get; set; }
     /// <summary>Also record elements that overlap by construction (connected or hosted).</summary>
     public bool IncludeRelated { get; set; }
+    /// <summary>
+    /// Which elements exist for the test. Null: what the views of the project show, so that an element
+    /// demolished earlier or built in a later phase is not checked. "*": every element, whatever its
+    /// phase. Otherwise the name of a phase.
+    /// </summary>
+    public string? Phase { get; set; }
+    /// <summary>Name of the phase filter. Null: the one the views use.</summary>
+    public string? PhaseFilter { get; set; }
     public DateTime? LastRun { get; set; }
 }
 
@@ -313,9 +341,6 @@ public sealed class ProjectData
     public List<RunRecord> Runs { get; set; } = new();
     /// <summary>The limits for buried networks, as the person at the model approved them.</summary>
     public BuriedSettings? Buried { get; set; }
-    /// <summary>The findings of the last check of the buried networks, to tell the new ones.</summary>
-    public List<string> BuriedKeys { get; set; } = new();
-    public DateTime? BuriedCheckedAt { get; set; }
 }
 
 public sealed class ModelInfo

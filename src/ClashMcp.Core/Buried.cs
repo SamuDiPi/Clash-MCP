@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace ClashMcp.Core;
 
 // Buried networks are checked on distances, not on overlaps: two lines that never touch can still
@@ -138,6 +140,12 @@ public sealed class BuriedFinding
     public double Z { get; set; }
     /// <summary>True when the finding was not there at the check before.</summary>
     public bool New { get; set; }
+    /// <summary>State and severity it has in the register, where it can be noted, assigned and accepted like a clash.</summary>
+    public string? Status { get; set; }
+    public string? Severity { get; set; }
+    /// <summary>The two elements the register files it under: the same one twice when it is about one element.</summary>
+    [JsonIgnore] public ElementInfo First { get; set; } = new();
+    [JsonIgnore] public ElementInfo Last { get; set; } = new();
 }
 
 public sealed class BuriedReport
@@ -148,9 +156,12 @@ public sealed class BuriedReport
     public List<string> Networks { get; set; } = new();
     public int Total { get; set; }
     public Dictionary<string, int> ByKind { get; set; } = new();
-    /// <summary>Findings that were not there at the check before, and findings of that check that are gone.</summary>
+    /// <summary>Findings that were not there at the check before, findings of that check that are gone, and old ones that came back.</summary>
     public int New { get; set; }
     public int Gone { get; set; }
+    public int Reopened { get; set; }
+    /// <summary>The name of the test the findings are filed under in the register.</summary>
+    public string Test { get; set; } = "";
     public List<BuriedFinding> Findings { get; set; } = new();
     /// <summary>Checks that were not made because their limit is not set: ask the user for it.</summary>
     public List<string> Skipped { get; set; } = new();
@@ -253,6 +264,7 @@ public static class BuriedEngine
             X = Math.Round(at.X / 1000, 2), Y = Math.Round(at.Y / 1000, 2), Z = Math.Round(at.Z / 1000, 2),
             Elements = all.Take(20).Select(Of).ToList(),
             ElementCount = all.Count > 20 ? all.Count : null,
+            First = all[0].Element, Last = all[^1].Element,
         };
         IEnumerable<string> refs = kind is "pull" or "bends" ? new[] { all[0].Ref, all[^1].Ref } : all.Select(r => r.Ref);
         finding.Key = kind + ":" + string.Join("|", refs.OrderBy(r => r, StringComparer.Ordinal));

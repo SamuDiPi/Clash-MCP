@@ -6,7 +6,7 @@ namespace ClashMcp.Core;
 public static class RuleEngine
 {
     public static readonly string[] ElementFields = { "category", "categoryCode", "name", "level", "system", "workset", "sizeMm", "document", "part" };
-    public static readonly string[] ClashFields = { "volumeCm3", "verified", "clashLevel", "relation" };
+    public static readonly string[] ClashFields = { "volumeCm3", "verified", "clashLevel", "relation", "finding" };
     public static readonly string[] Ops = { "eq", "neq", "contains", "in", "lt", "lte", "gt", "gte", "exists", "missing" };
     public const string ParamPrefix = "param:";
 
@@ -65,6 +65,7 @@ public static class RuleEngine
         "verified" => clash.Verified ? "true" : "false",
         "clashLevel" => clash.Level(),
         "relation" => clash.Relation,
+        "finding" => clash.Finding?.Kind,
         _ => null,
     };
 

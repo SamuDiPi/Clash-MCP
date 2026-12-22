@@ -67,7 +67,8 @@ public static class Tools
         ["get_buried_settings"] = ("Limiti per le reti interrate", ToolKind.Read),
         ["set_buried_settings"] = ("Imposta i limiti per le reti interrate", ToolKind.Write),
         ["check_buried"] = ("Controlla le reti interrate", ToolKind.Read),
-        ["show_buried"] = ("Mostra un rilievo sugli interrati", ToolKind.Read),
+        ["list_openings"] = ("Richiesta fori", ToolKind.Read),
+        ["export_openings"] = ("Esporta la richiesta fori", ToolKind.Write),
         ["list_geometry_parts"] = ("Parti della geometria", ToolKind.Read),
         ["list_exclusions"] = ("Elenco delle esclusioni", ToolKind.Read),
         ["propose_exclusion"] = ("Proponi un'esclusione", ToolKind.Write),
@@ -132,7 +133,9 @@ public static class Tools
                     ("includeLinks", Bool("Also check elements of linked models. Default true.")),
                     ("kind", Str("hard (default): solids of A against solids of B. clearance: the free space in front of each element of A, as deep as clearanceMm, against the solids of B; use it for panels and equipment that must stay reachable.")),
                     ("clearanceMm", Num("For kind=clearance: depth of the free space in front of the elements of A, in millimetres. Ask the user for the value their rules require; do not assume one.")),
-                    ("includeRelated", Bool("Also record elements that overlap by construction: connected (pipe and fitting) or hosted (device and its ceiling). Default false."))),
+                    ("includeRelated", Bool("Also record elements that overlap by construction: connected (pipe and fitting) or hosted (device and its ceiling). Default false.")),
+                    ("phase", Str("Which elements exist for the test. Omit it: what the views of the project show (their phase and phase filter), so elements demolished earlier or of a later phase are not checked. '*': every element whatever its phase. Or the name of a phase.")),
+                    ("phaseFilter", Str("Name of a phase filter. Omit it: the one the views use."))),
                     "name", "categoriesA", "categoriesB"),
                 (s, a) => s.SaveTest(new TestDefinition
                 {
@@ -145,6 +148,8 @@ public static class Tools
                     Kind = a.Str("kind") ?? "hard",
                     ClearanceMm = a.Number("clearanceMm"),
                     IncludeRelated = a.Flag("includeRelated") ?? false,
+                    Phase = a.Str("phase"),
+                    PhaseFilter = a.Str("phaseFilter"),
                 })),
 
             new("delete_test", "Deletes a saved test and the clashes it recorded.",
@@ -362,26 +367,36 @@ public static class Tools
 
             new("check_buried",
                 "Checks the buried networks against the saved limits and lists what is out of them, the worst first. Nothing changes in the model. Kinds of finding: crossing (two networks too close where they cross or come near), parallel (too close while running side by side, with lengthM: for how long), cover (top of the piece too shallow below the ground), slope (too flat), pull (stretch of conduit between two chambers too long), bends (too many bends between two chambers). " +
-                "Each finding has the ids of the elements, their network, the measured and the required value with the unit, and where it is. 'new' marks what was not there at the check before; the answer also says how many findings of that check are gone. 'skipped' lists the checks not made because their limit is not set: ask the user for it instead of guessing. Read 'warnings': they say what could not be measured. " +
+                "Each finding has the ids of the elements, their network, the measured and the required value with the unit, and where it is. The findings are filed in the clash register under the test 'interrati', each with its 'key': use the ordinary tools on them to show them in the model, add a note, assign them, accept them, export them to BCF or to a table, and write rules on them with the field 'finding' (the kind). A finding that is no longer found is closed by itself. 'new' marks what was not there at the check before; the answer also says how many are gone and how many came back. 'skipped' lists the checks not made because their limit is not set: ask the user for it instead of guessing. Read 'warnings': they say what could not be measured. " +
                 "Distances are measured between straight pieces, from their axes and outside sizes: fittings are not measured. A clash of a buried piece with foundations or walls is an ordinary test: define one between the buried categories and the structural ones.",
                 Schema(Props(
                     ("kind", Str("Only this kind of finding: crossing, parallel, cover, slope, pull or bends.")),
                     ("limit", Num("How many findings to list. Default 50.")))),
                 (s, a) => s.CheckBuried(a.Str("kind"), (int)(a.Number("limit") ?? 50))),
 
-            new("show_buried",
-                "Selects the elements of a finding of the last check_buried and frames them in a 3D view of the modelling program. With image=true the answer also carries a picture of that view.",
+            new("list_openings",
+                "The request for openings: every open clash where a line of an installation (duct, pipe, cable tray, conduit) goes through a structural element, a slab, a wall or a roof is a hole someone has to agree to. They are grouped by the element crossed, structure first, each with what goes through it, its outside size, where it is (metres) and the key of the clash. Contacts by construction (severity Negligible) and resolved clashes are left out; accepted crossings are kept, because they still need their hole. " +
+                "marginMm is the room to leave around each installation: the size of the hole is the size of the installation plus the margin on each side. Never propose it: ask the user, and without it give only the sizes of the installations. Read 'notes'. Nothing is drawn in the model: this is a list to send to the structural engineer and the architect.",
                 Schema(Props(
-                    ("key", Str("Key of the finding.")),
-                    ("sectionBox", Bool("Cut the view around the elements. Default true.")),
-                    ("image", Bool("Also return a picture of the view. Default false."))), "key"),
+                    ("test", Str("Only the crossings found by this test. Omit for all.")),
+                    ("marginMm", Num("Room to leave around each installation, in millimetres. Ask the user.")),
+                    ("limit", Num("How many crossed elements to list. Default 50.")))),
                 (s, a) =>
                 {
-                    bool wanted = a.Flag("image") ?? false;
-                    (int shown, ViewImage? picture) = s.ShowBuried(a.Str("key") ?? "", a.Flag("sectionBox") ?? true, wanted);
-                    if (picture is null) return new { elementsShown = shown, image = wanted ? "not available" : null };
-                    if (picture.Data.Length > MaxImageBytes) return new { elementsShown = shown, image = "too large to send" };
-                    return new Pictured(new { elementsShown = shown }, picture);
+                    OpeningList list = s.ListOpenings(a.Str("test"), a.Number("marginMm"));
+                    list.Groups = list.Groups.Take(Math.Clamp((int)(a.Number("limit") ?? 50), 1, 500)).ToList();
+                    return list;
+                }),
+
+            new("export_openings", "Exports the request for openings as a table (CSV, semicolon separated), one row per hole, in the clash-export folder next to the register.",
+                Schema(Props(
+                    ("fileName", Str("File name without folder.")),
+                    ("test", Str("Only the crossings found by this test. Omit for all.")),
+                    ("marginMm", Num("Room to leave around each installation, in millimetres. Ask the user."))), "fileName"),
+                (s, a) =>
+                {
+                    (string path, int rows) = s.ExportOpenings(a.Str("fileName") ?? "", a.Str("test"), a.Number("marginMm"));
+                    return new { path, rows };
                 }),
 
             new("list_geometry_parts",
