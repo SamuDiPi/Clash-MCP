@@ -24,13 +24,21 @@ public interface IModelSource
     /// switches them is on in the model; solids switched off are never checked. Each element of a clash
     /// carries the part that clashes, preferring the body when several parts do.
     /// </summary>
-    IReadOnlyList<RawClash> FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress);
+    SearchResult FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress);
 
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
 
     /// <summary>Selects the elements and frames them in a 3D view.</summary>
     void Show(IReadOnlyList<ElementRef> elements, bool sectionBox);
+}
+
+/// <summary>What a search found, and what it could not do.</summary>
+public sealed class SearchResult
+{
+    public List<RawClash> Clashes { get; set; } = new();
+    /// <summary>Things the user must know about this run, like an exclusion that could not be applied.</summary>
+    public List<string> Warnings { get; set; } = new();
 }
 
 public enum Decision { Approved, Rejected, Later }

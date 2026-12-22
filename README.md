@@ -18,9 +18,29 @@ Versione 0.1, in sviluppo.
 |---|---|
 | Nucleo (`src/ClashMcp.Core`) | Scritto, con prove automatiche |
 | Server MCP (`src/ClashMcp.Server`) | Scritto, con prove automatiche |
-| Componente per Revit 2025 | Da scrivere |
+| Componente per Revit 2025 (`src/ClashMcp.Revit`) | Scritto, mai compilato contro Revit né provato su un modello |
+
+Il componente è stato scritto su un computer senza Revit. È stato controllato dal compilatore solo contro un'imitazione dell'API scritta a memoria, che non fa parte di questa repo. La prima compilazione vera e tutte le prove sono ancora da fare.
 
 Senza il componente il server parte e risponde, ma ogni strumento dice che il registro non è raggiungibile.
+
+## Installare il componente
+
+Su un computer con Revit 2025 e l'SDK .NET 8:
+
+```
+dotnet build src/ClashMcp.Revit -p:Deploy=true
+```
+
+Il comando compila e copia il componente nella cartella dei componenti aggiuntivi dell'utente. Al riavvio Revit chiede se caricarlo, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
+
+## Limiti noti del componente
+
+- Durante una ricerca Revit resta bloccato e non si può interrompere: conviene tenere i test stretti.
+- Le esclusioni per parametro sì/no spengono il parametro dentro una transazione che viene sempre annullata. Nei modelli condivisi e in quelli di sola lettura non vengono applicate, e la ricerca lo segnala. Nei modelli collegati valgono solo dove il parametro è già spento.
+- Dopo l'approvazione di un'esclusione per parametro, le interferenze già registrate su quei solidi risultano "risolte" al lancio successivo invece di essere tolte.
+- Con due sessioni di Revit aperte insieme, l'assistente si collega a una delle due senza poter scegliere.
+- Gli elementi dei modelli collegati vengono inquadrati nella vista ma non selezionati.
 
 ## Come è fatto
 

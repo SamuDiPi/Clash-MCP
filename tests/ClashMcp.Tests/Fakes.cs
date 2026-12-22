@@ -30,14 +30,15 @@ sealed class FakeSource : IModelSource
              .Select(p => new GeometryPart { Category = p.Category, Subcategory = p.Subcategory, Parameter = p.Parameter, SwitchedOn = p.SwitchedOn, Elements = p.Elements, Solids = p.Solids, AverageVolumeCm3 = p.AverageVolumeCm3, AlwaysExcluded = p.AlwaysExcluded }).ToList();
 
     /// <summary>Like the real search: a clash on an excluded part is not reported.</summary>
-    public IReadOnlyList<RawClash> FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress)
+    public List<string> Warnings = new();
+    public SearchResult FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress)
     {
         List<RawClash> kept = Next.Where(c => !exclusions.Any(x => x.Covers(c.A.Category, c.A.Part) || x.Covers(c.B.Category, c.B.Part))).ToList();
         progress(0, Next.Count);
         if (DelayMs > 0) Thread.Sleep(DelayMs);
         if (Fail is not null) throw Fail;
         progress(Next.Count, Next.Count);
-        return kept;
+        return new SearchResult { Clashes = kept, Warnings = Warnings.ToList() };
     }
 
     public ElementInfo? GetElement(ElementRef element) =>

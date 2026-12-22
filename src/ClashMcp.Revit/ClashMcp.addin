@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<RevitAddIns>
+  <AddIn Type="Application">
+    <Name>Clash-MCP</Name>
+    <Assembly>ClashMcp\ClashMcp.Revit.dll</Assembly>
+    <FullClassName>ClashMcp.Revit.App</FullClassName>
+    <AddInId>7c2f4e1a-9b63-4d0e-a5f8-3e1c6b7d9a42</AddInId>
+    <VendorId>SamuDiPi</VendorId>
+    <VendorDescription>https://github.com/SamuDiPi/Clash-MCP</VendorDescription>
+  </AddIn>
+</RevitAddIns>

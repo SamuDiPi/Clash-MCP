@@ -29,6 +29,7 @@ public sealed class RunSummary
     public int Unverified { get; set; }
     public int Groups { get; set; }
     public Dictionary<string, int> OpenBySeverity { get; set; } = new();
+    public List<string>? Warnings { get; set; }
 }
 
 public sealed class GroupSummary
@@ -185,10 +186,11 @@ public sealed class ClashService
         var run = new RunState { Test = test.Name };
         run.Task = Task.Run(() =>
         {
-            IReadOnlyList<RawClash> raw = _source.FindClashes(test, exclusions, (done, total) => { run.Done = done; run.Total = total; });
+            SearchResult found = _source.FindClashes(test, exclusions, (done, total) => { run.Done = done; run.Total = total; });
             lock (_lock)
             {
-                RunSummary summary = Merge(test, raw);
+                RunSummary summary = Merge(test, found.Clashes);
+                if (found.Warnings.Count > 0) summary.Warnings = found.Warnings;
                 Save();
                 return summary;
             }

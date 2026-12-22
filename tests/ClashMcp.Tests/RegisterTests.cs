@@ -48,8 +48,10 @@ public class RegisterTests
             Raw(El(3, "Pipes"), El(4, "Structural Framing"), volume: 0, verified: false),
             Raw(El(5, "Pipes"), El(6, "Structural Framing"), volume: 50),
         };
+        source.Warnings.Add("one exclusion was not applied");
         RunSummary run = service.RunTest(T, 10);
         Assert.Equal((2, 1, 1), (run.Found, run.BelowTolerance, run.Unverified));
+        Assert.Equal("one exclusion was not applied", run.Warnings!.Single());
     }
 
     [Fact]
