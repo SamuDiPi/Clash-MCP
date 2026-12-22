@@ -168,6 +168,10 @@ assistente  <-- MCP su stdin/stdout -->  ClashMcp.Server  <-- pipe locale -->  c
 - La **pipe** accetta solo l'utente corrente.
 - Il registro di un modello è un file JSON accanto al modello. Le esportazioni finiscono sempre nella cartella `clash-export` accanto al registro.
 
+## La vista del registro e le fasi
+
+La vista 3D che il registro crea per mostrare un'interferenza usa la **fase** e il **filtro delle fasi** del progetto: li prende dalla vista che hai aperta in quel momento. Se stai già guardando la vista del registro, la prima volta prende la coppia più usata nelle altre viste del modello, poi tiene quella che ha.
+
 ## Cosa si sposta insieme
 
 Alzare o abbassare una canalina non riguarda solo la canalina. Lo spostamento sposta **tutto della stessa misura, come un corpo solo**: così le pendenze e le giunzioni tra gli elementi spostati restano come sono.
@@ -189,6 +193,32 @@ Dove si ferma:
 Dove un elemento fermo è collegato a qualcosa che si sposta e non può assorbire lo spostamento, il collegamento verrebbe tirato o staccato. Questi punti vengono elencati per ID, all'assistente e nella finestra di conferma in Revit, perché vanno guardati. Se sono molti, lo spostamento è la soluzione sbagliata.
 
 La finestra di conferma dice quanti elementi si spostano e perché: indicati, collegati, fissati sopra, appoggiati. Oltre 500 elementi lo spostamento viene rifiutato.
+
+## Scavallo di un ostacolo
+
+Quando spostare tutto il tratto è troppo, una passerella o un tubo protettivo può **scavalcare** l'ostacolo: passargli sopra, sotto o di fianco.
+
+L'assistente indica il tratto rettilineo, l'ostacolo, di quanto scostarsi, l'angolo delle rampe (da 15° a 90°, di norma 45°) e quanto tenersi prima e dopo l'ostacolo (di norma 100 mm). Prima prova, senza toccare il modello: dice da dove a dove il tratto lascia il suo asse e cosa toccherebbero i nuovi tratti. Poi, se sei d'accordo nella finestra di Revit, lo costruisce in un'unica modifica annullabile:
+
+- il tratto viene accorciato fino all'inizio dello scavallo;
+- vengono creati **4 tratti rettilinei** (rampa, tratto scostato, rampa, resto del tratto) e **4 raccordi**;
+- quello che era collegato in fondo al tratto resta collegato.
+
+**I nuovi elementi mantengono i parametri del tratto a cui si agganciano.** I tratti rettilinei nascono come copia del tratto, quindi hanno lo stesso tipo, le stesse dimensioni e gli stessi valori. Sui raccordi vengono scritti:
+
+| | Parametri mantenuti |
+|---|---|
+| Passerelle e raccordi passerella | workset, alimentazione, coperchio, finitura, impianto, posa, quantità, scomparti o setti, tipologia |
+| Tubi protettivi e raccordi tubi protettivi | workset, alimentazione, finitura, impianto, posa, quantità, tipologia |
+
+I parametri vengono riconosciuti dal nome, senza badare a maiuscole e accenti. Se un raccordo non ha uno di questi parametri, o non lo lascia scrivere, l'assistente lo dice con l'ID del raccordo: va compilato a mano.
+
+Limiti:
+
+- vale per un solo tratto rettilineo: se lo scavallo non ci sta, viene rifiutato e si deve spostare il tratto;
+- la prova controlla i nuovi tratti rettilinei, non i raccordi;
+- il tipo della passerella o del tubo deve avere i raccordi per quella piega, altrimenti Revit rifiuta e non cambia niente;
+- scatole e altri elementi fissati sul pezzo che viene scostato non vengono portati sul nuovo tratto.
 
 ## Modelli condivisi e workset
 

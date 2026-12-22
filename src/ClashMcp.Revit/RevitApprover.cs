@@ -67,6 +67,38 @@ public sealed class RevitApprover : IApprover
         return Ask("Escludere questa geometria dalla ricerca?", text.ToString(), "Escludi", "Respingi");
     }
 
+    public Decision ConfirmBypass(BypassOutcome o)
+    {
+        string what = o.Kind == "conduit" ? "Tubo protettivo" : "Passerella";
+        var text = new StringBuilder();
+        text.AppendLine($"{what}: {o.Id}, lungo {o.LengthMm:0} mm");
+        text.AppendLine($"Ostacolo: {o.Obstacle}");
+        text.AppendLine();
+        text.AppendLine($"Lascia il suo asse a {o.LeavesAtMm:0} mm dall'inizio e ci torna a {o.ReturnsAtMm:0} mm.");
+        text.AppendLine($"Scostamento: {o.RiseMm:0} mm, rampe a {o.AngleDeg:0}°, tratto scostato lungo {o.TopLengthMm:0} mm ({o.MarginMm:0} mm prima e dopo l'ostacolo).");
+        text.AppendLine("Vengono creati 4 tratti rettilinei e 4 raccordi nuovi.");
+        text.AppendLine();
+        text.AppendLine(o.ObstacleCleared ? "I nuovi tratti non toccano l'ostacolo." : "ATTENZIONE: i nuovi tratti toccano ancora l'ostacolo.");
+        if (o.Hits.Count > 0)
+        {
+            text.AppendLine($"I nuovi tratti toccherebbero {o.Hits.Count} elementi:");
+            foreach (ElementInfo hit in o.Hits.Take(8)) text.AppendLine($"  • {hit.Label()}");
+        }
+        text.AppendLine("I raccordi non fanno parte della prova.");
+        text.AppendLine();
+        text.AppendLine("I nuovi elementi prendono dal tratto a cui si agganciano:");
+        text.AppendLine("  " + string.Join(", ", o.Parameters));
+        if (o.Edit is { Shared: true } edit)
+        {
+            text.AppendLine();
+            text.AppendLine("Modello condiviso" + (edit.Worksets.Count == 0 ? "." : $", workset: {string.Join(", ", edit.Worksets.Select(w => "«" + w + "»"))}."));
+            text.AppendLine("Il tratto e quello che è collegato alla sua estremità vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
+        }
+        text.AppendLine();
+        text.AppendLine("Lo scavallo si può annullare con Annulla di Revit, in un solo passo.");
+        return Ask("Creare questo scavallo?", text.ToString(), "Crea", "Non creare");
+    }
+
     public Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome)
     {
         bool many = elements.Count > 1;

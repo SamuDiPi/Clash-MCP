@@ -60,6 +60,8 @@ public static class Tools
         ["withdraw_rule"] = ("Ritira una regola proposta", ToolKind.Destructive),
         ["try_move"] = ("Prova uno spostamento", ToolKind.Read),
         ["apply_move"] = ("Sposta un elemento", ToolKind.Destructive),
+        ["try_bypass"] = ("Prova uno scavallo", ToolKind.Read),
+        ["apply_bypass"] = ("Crea uno scavallo", ToolKind.Destructive),
         ["list_geometry_parts"] = ("Parti della geometria", ToolKind.Read),
         ["list_exclusions"] = ("Elenco delle esclusioni", ToolKind.Read),
         ["propose_exclusion"] = ("Proponi un'esclusione", ToolKind.Write),
@@ -302,6 +304,20 @@ public static class Tools
                 Schema(MoveProps(), "test"),
                 (s, a) => s.ApplyMove(a.Str("test") ?? "", MoveElements(a), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Str("follow") ?? "none")),
 
+            new("try_bypass",
+                "What would happen if a straight cable tray or conduit jumped over (or under, or round) an obstacle instead of being moved whole: the piece is cut before and after the obstacle, the part between is rebuilt aside by the given offset, and two ramps with four fittings join it to what stays. Use it when moving the whole run is too much, or creates other clashes. Nothing changes in the model. " +
+                "Give the id of the straight piece, the id of the obstacle, and the offset of the raised part from the axis of the piece: dzMm to go over (positive) or under (negative), dxMm/dyMm to go round. 'angle' is the angle of the ramps (15 to 90, default 45; 90 is a square step) and 'marginMm' how far before and after the obstacle the raised part runs (default 100). " +
+                "The answer says where the piece leaves its line and where it is back on it (leavesAtMm, returnsAtMm, from the start of the piece), whether the obstacle is cleared, and what the new straight pieces would touch (hits): try another offset or angle until hits is empty. The fittings are not part of the trial. 'parameters' lists what the new pieces and fittings take from the piece: the workset and the parameters the office uses to tell installations apart. The call is refused when the jump does not fit in the piece: then use a steeper angle, a smaller margin, or move the run.",
+                Schema(BypassProps(), "test", "id", "obstacleId"),
+                (s, a) => s.TryBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
+                                      a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"))),
+
+            new("apply_bypass",
+                "Builds the jump shown by try_bypass, with the same values, as one change the user can undo in one step: new straight pieces and new fittings are created. Every new element takes the workset and the listed parameters of the tray or conduit it is joined to. The user sees the jump in the modelling program and it is built only if they agree: tell them first what you propose, with the ids and the measures. The answer has 'built': the ids of the new pieces and fittings, the parameters copied, and 'notCopied' (name → id) where a new element does not have a parameter or does not let write it: report those, they must be filled by hand. Run the test again afterwards. In a workshared model the piece and what is joined to its far end are borrowed in the user's name.",
+                Schema(BypassProps(), "test", "id", "obstacleId"),
+                (s, a) => s.ApplyBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
+                                        a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"))),
+
             new("list_geometry_parts",
                 "The parts of the geometry of the elements of the given categories: the body, the solids of each subcategory, and the solids that a yes/no family parameter shows and hides (with how many elements have it on). Each comes with element count, average volume and the exclusion that names it. Use it when clashes look unreal: families often contain geometry that is not a physical object (coverage radius of a detector, clearance or maintenance zone, light cone), usually switched by a yes/no parameter. A part much larger than the body of its elements is a strong hint. Solids switched off and light sources are never checked.",
                 Schema(Props(("categories", StrList("Category names as model_info lists them."))), "categories"),
@@ -406,6 +422,15 @@ public static class Tools
         ("id", Num("Id of a single element to move. Same as ids with one entry.")),
         ("follow", Str("What moves along with the named elements: none (default), run, connected or context. See the description.")),
         ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z.")));
+
+    static JsonObject BypassProps() => Props(
+        ("test", Str("Name of the test to check against.")),
+        ("id", Num("Id of the straight cable tray or conduit, in the host model.")),
+        ("obstacleId", Num("Id of the element to get past.")),
+        ("obstacleDocument", Str("Name of the linked model the obstacle is in. Leave out for the host model.")),
+        ("dxMm", Num("Offset of the raised part along x.")), ("dyMm", Num("Offset along y.")), ("dzMm", Num("Offset along z: positive goes over, negative under.")),
+        ("angle", Num("Angle of the ramps in degrees, 15 to 90. Default 45.")),
+        ("marginMm", Num("How far before and after the obstacle the raised part runs. Default 100.")));
 
     /// <summary>The elements named by 'ids' and 'id', in the host model.</summary>
     static List<ElementRef> MoveElements(JsonElement a)

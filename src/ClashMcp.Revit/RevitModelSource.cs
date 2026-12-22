@@ -786,28 +786,7 @@ public sealed class RevitModelSource : IModelSource
     {
         Document doc = ActiveDoc(app);
         List<ElementId> ids = HostElements(doc, elements).Select(e => e.Id).ToList();
-        if (doc.IsWorkshared)
-        {
-            // Asks the central model for the elements, in the name of the person at the model. What the
-            // local copy knew may be old: only this answer says whether they are really free.
-            ICollection<ElementId> borrowed;
-            try
-            {
-                borrowed = WorksharingUtils.CheckoutElements(doc, ids);
-            }
-            catch (Autodesk.Revit.Exceptions.ApplicationException e2)
-            {
-                Log.Error("prestito degli elementi", e2);
-                throw new InvalidOperationException("The elements could not be borrowed from the central model: " + e2.Message);
-            }
-            var got = new HashSet<long>(borrowed.Select(id => id.Value));
-            List<long> refused = ids.Select(id => id.Value).Where(id => !got.Contains(id)).ToList();
-            Log.Write($"prestito dal modello centrale per uno spostamento: chiesti {ids.Count}, ottenuti {got.Count}");
-            if (refused.Count > 0)
-                throw new InvalidOperationException(
-                    $"Nothing was moved: the central model did not give {(refused.Count == 1 ? "element" : "elements")} {string.Join(", ", refused.Take(10))}, held by another user. " +
-                    "The others stay borrowed by the user until they synchronise.");
-        }
+        Borrow(doc, ids, "uno spostamento");
         using var transaction = new Transaction(doc, "Clash-MCP: spostamento");
         transaction.Start();
         ElementTransformUtils.MoveElements(doc, ids, FeetVector(dxMm, dyMm, dzMm));
@@ -816,6 +795,266 @@ public sealed class RevitModelSource : IModelSource
                 ? "Revit did not accept the move. In a workshared model this happens when the move would also change elements that another user holds. The elements stay borrowed by the user until they synchronise."
                 : "Revit did not accept the move.");
     });
+
+    /// <summary>
+    /// In a workshared model, asks the central model for the elements in the name of the person at the
+    /// model. What the local copy knew may be old: only this answer says whether they are really free.
+    /// </summary>
+    static void Borrow(Document doc, List<ElementId> ids, string what)
+    {
+        if (!doc.IsWorkshared) return;
+        ICollection<ElementId> borrowed;
+        try
+        {
+            borrowed = WorksharingUtils.CheckoutElements(doc, ids);
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException e2)
+        {
+            Log.Error("prestito degli elementi", e2);
+            throw new InvalidOperationException("The elements could not be borrowed from the central model: " + e2.Message);
+        }
+        var got = new HashSet<long>(borrowed.Select(id => id.Value));
+        List<long> refused = ids.Select(id => id.Value).Where(id => !got.Contains(id)).ToList();
+        Log.Write($"prestito dal modello centrale per {what}: chiesti {ids.Count}, ottenuti {got.Count}");
+        if (refused.Count > 0)
+            throw new InvalidOperationException(
+                $"Nothing was changed: the central model did not give {(refused.Count == 1 ? "element" : "elements")} {string.Join(", ", refused.Take(10))}, held by another user. " +
+                "The others stay borrowed by the user until they synchronise.");
+    }
+
+    // ---- going over an obstacle ------------------------------------------
+
+    /// <summary>The points of a jump: the piece runs P0-P1 and becomes P0-A, A-B, B-C, C-D, D-P1.</summary>
+    sealed class Jump
+    {
+        public MEPCurve Piece = null!;
+        public XYZ P0 = null!, P1 = null!, A = null!, B = null!, C = null!, D = null!, Aside = null!;
+        public BypassPlan Plan = new();
+    }
+
+    const double JoinedWithin = 0.005; // feet: two connectors closer than this are at the same point
+
+    static IEnumerable<Connector> EndConnectors(Element e)
+    {
+        ConnectorSet? set = ConnectorsOf(e);
+        if (set is null) yield break;
+        foreach (Connector c in set)
+            if (c.ConnectorType == ConnectorType.End) yield return c;
+    }
+
+    static Connector EndAt(Element e, XYZ point) =>
+        EndConnectors(e).OrderBy(c => c.Origin.DistanceTo(point)).FirstOrDefault()
+        ?? throw new InvalidOperationException($"Element {e.Id.Value} has no end to join.");
+
+    /// <summary>The connectors of other elements joined to the end of the piece at this point.</summary>
+    static List<Connector> JoinedAt(MEPCurve piece, XYZ point)
+    {
+        var joined = new List<Connector>();
+        foreach (Connector end in EndConnectors(piece).Where(c => c.Origin.DistanceTo(point) < JoinedWithin))
+            foreach (Connector other in end.AllRefs)
+                if (other.Owner is Element owner && owner.Id.Value != piece.Id.Value && other.ConnectorType == ConnectorType.End)
+                    joined.Add(other);
+        return joined;
+    }
+
+    static Jump JumpOf(Document doc, BypassRequest r)
+    {
+        Element e = HostElement(doc, new ElementRef("", r.Id));
+        string kind = e is Autodesk.Revit.DB.Electrical.CableTray ? "cableTray"
+                    : e is Autodesk.Revit.DB.Electrical.Conduit ? "conduit"
+                    : throw new ArgumentException("Only a straight cable tray or a straight conduit can jump over an obstacle. Give the id of the straight piece, not of a fitting.");
+        var piece = (MEPCurve)e;
+        if (Ends(piece) is not (XYZ p0, XYZ p1)) throw new ArgumentException("This piece has no straight line.");
+
+        ModelPart? part = Parts(doc, true).FirstOrDefault(p => string.Equals(p.Name, r.Obstacle.Document, StringComparison.OrdinalIgnoreCase));
+        Element? obstacle = part?.Doc.GetElement(new ElementId(r.Obstacle.Id));
+        Box box = obstacle is null ? Box.Empty : Box.Of(obstacle.get_BoundingBox(null), part!.IsHost ? null : part.ToHost);
+        if (box.IsEmpty) throw new KeyNotFoundException($"The obstacle {r.Obstacle.Id} is not in the model, or has no shape.");
+
+        double length = p0.DistanceTo(p1);
+        XYZ along = p1.Subtract(p0).Normalize();
+        XYZ asked = FeetVector(r.DxMm, r.DyMm, r.DzMm);
+        XYZ aside = asked.Subtract(along.Multiply(asked.DotProduct(along))); // only what is across the piece
+        double rise = aside.GetLength();
+        if (rise < 10 / FeetToMm) throw new ArgumentException("The offset must be across the piece, not along it.");
+
+        double from = double.MaxValue, to = double.MinValue;
+        foreach (double x in new[] { box.MinX, box.MaxX })
+            foreach (double y in new[] { box.MinY, box.MaxY })
+                foreach (double z in new[] { box.MinZ, box.MaxZ })
+                {
+                    double t = new XYZ(x, y, z).Subtract(p0).DotProduct(along);
+                    from = Math.Min(from, t);
+                    to = Math.Max(to, t);
+                }
+        if (to < 0 || from > length) throw new ArgumentException("The obstacle is not beside this piece: it lies beyond one of its ends. Give the straight piece that passes by the obstacle.");
+
+        double margin = r.MarginMm / FeetToMm;
+        double ramp = r.AngleDeg >= 89.5 ? 0 : rise / Math.Tan(r.AngleDeg * Math.PI / 180);
+        double topFrom = from - margin, topTo = to + margin;
+        double leaves = topFrom - ramp, returns = topTo + ramp;
+        double room = Math.Max(SizeMm(piece) ?? 0, 100) / FeetToMm; // what must stay of the piece at each end, for the fitting
+        if (leaves < room || returns > length - room)
+            throw new InvalidOperationException(
+                $"The jump does not fit in this piece: it would leave the line at {leaves * FeetToMm:0} mm and come back at {returns * FeetToMm:0} mm, on a piece {length * FeetToMm:0} mm long of which {room * FeetToMm:0} mm must stay at each end. " +
+                "Use a steeper angle or a smaller margin, or move the run instead.");
+
+        XYZ At(double t) => p0.Add(along.Multiply(t));
+        var jump = new Jump
+        {
+            Piece = piece, P0 = p0, P1 = p1, Aside = aside,
+            A = At(leaves), B = At(topFrom).Add(aside), C = At(topTo).Add(aside), D = At(returns),
+        };
+        jump.Plan = new BypassPlan
+        {
+            Kind = kind,
+            LengthMm = Math.Round(length * FeetToMm), RiseMm = Math.Round(rise * FeetToMm),
+            LeavesAtMm = Math.Round(leaves * FeetToMm), ReturnsAtMm = Math.Round(returns * FeetToMm), TopLengthMm = Math.Round((topTo - topFrom) * FeetToMm),
+        };
+        jump.Plan.Touched.Add(piece.Id.Value);
+        foreach (Connector other in JoinedAt(piece, p1))
+            if (!jump.Plan.Touched.Contains(other.Owner.Id.Value)) jump.Plan.Touched.Add(other.Owner.Id.Value);
+        return jump;
+    }
+
+    /// <summary>
+    /// A new straight piece between two points, made as a copy of the piece: same type, same size and
+    /// same parameters. The copy is made aside, so that it never lies on the original.
+    /// </summary>
+    static MEPCurve CopyAs(Document doc, Jump jump, XYZ from, XYZ to)
+    {
+        ElementId id = ElementTransformUtils.CopyElement(doc, jump.Piece.Id, jump.Aside).First();
+        var copy = (MEPCurve)doc.GetElement(id);
+        ((LocationCurve)copy.Location).Curve = Line.CreateBound(from, to);
+        return copy;
+    }
+
+    public BypassPlan TryBypass(BypassRequest request, TestDefinition test, SearchOptions options) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        Jump jump = JumpOf(doc, request);
+        var run = new Run { Doc = doc, Parts = Parts(doc, test.IncludeLinks), Test = test, Options = options };
+        if (!InNames(jump.Piece.Category, run.AllNames)) throw new ArgumentException("This piece is not in the categories of this test.");
+        PrepareSwitches(run); // opens families: must come before any transaction
+
+        // Only new pieces are made, and the change is undone: the piece itself is not touched, so in a
+        // workshared model nothing is borrowed from the central model.
+        var ids = new HashSet<long>();
+        using var transaction = new Transaction(doc, "Clash-MCP: prova di scavallo");
+        try
+        {
+            transaction.Start();
+            SwitchOff(run, transaction);
+            foreach ((XYZ from, XYZ to) in new[] { (jump.A, jump.B), (jump.B, jump.C), (jump.C, jump.D) })
+                ids.Add(CopyAs(doc, jump, from, to).Id.Value);
+            doc.Regenerate();
+            Pairs(run, Items(run, run.NamesA, run.IsClearance), Items(run, run.NamesB, false), item => item.Model.IsHost && ids.Contains(item.Id));
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException e)
+        {
+            Log.Error("prova di scavallo", e);
+            throw new InvalidOperationException("Revit could not lay out the jump: " + e.Message);
+        }
+        finally
+        {
+            if (transaction.HasStarted()) transaction.RollBack();
+        }
+        jump.Plan.Temporary = ids.ToList();
+        jump.Plan.Clashes = run.Result.Clashes;
+        jump.Plan.Warnings = run.Result.Warnings;
+        jump.Plan.Warnings.Add("The trial checks the new straight pieces, not the fittings that will join them.");
+        return jump.Plan;
+    });
+
+    public BypassResult Bypass(BypassRequest request) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        Jump jump = JumpOf(doc, request);
+        MEPCurve piece = jump.Piece;
+        Borrow(doc, jump.Plan.Touched.Select(id => new ElementId(id)).ToList(), "uno scavallo");
+
+        var result = new BypassResult();
+        var segments = new List<MEPCurve>();
+        var fittings = new List<FamilyInstance>();
+        using var transaction = new Transaction(doc, "Clash-MCP: scavallo");
+        transaction.Start();
+        try
+        {
+            // What is joined to the far end goes to the last new piece, which takes the place of that end.
+            List<Connector> beyond = JoinedAt(piece, jump.P1);
+            Connector farEnd = EndAt(piece, jump.P1);
+            foreach (Connector other in beyond) farEnd.DisconnectFrom(other);
+            ((LocationCurve)piece.Location).Curve = Line.CreateBound(jump.P0, jump.A);
+
+            MEPCurve up = CopyAs(doc, jump, jump.A, jump.B), top = CopyAs(doc, jump, jump.B, jump.C),
+                     down = CopyAs(doc, jump, jump.C, jump.D), tail = CopyAs(doc, jump, jump.D, jump.P1);
+            segments.AddRange(new[] { up, top, down, tail });
+            doc.Regenerate();
+            foreach (Connector other in beyond) EndAt(tail, jump.P1).ConnectTo(other);
+
+            foreach ((MEPCurve one, MEPCurve two, XYZ at) in new[] { (piece, up, jump.A), (up, top, jump.B), (top, down, jump.C), (down, tail, jump.D) })
+                fittings.Add(doc.Create.NewElbowFitting(EndAt(one, at), EndAt(two, at)));
+            doc.Regenerate();
+
+            string kind = jump.Plan.Kind;
+            var copied = new List<string>();
+            foreach (Element made in segments.Cast<Element>().Concat(fittings))
+                Keep(doc, piece, made, kind, copied, result.NotCopied);
+            result.Copied = copied.Distinct().ToList();
+            var onPiece = new HashSet<string>();
+            foreach (Parameter p in piece.Parameters)
+                if (p.Definition?.Name is string name && KeptParameters.Find(kind, name) is string kept) onPiece.Add(kept);
+            result.Absent = KeptParameters.Names(kind).Where(n => n != "Workset" && !onPiece.Contains(n)).ToList();
+        }
+        catch (Exception e) when (e is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
+        {
+            transaction.RollBack();
+            Log.Error("scavallo", e);
+            throw new InvalidOperationException(
+                "Revit could not build the jump, and nothing was changed: " + e.Message +
+                " This happens when the type of the tray or conduit has no fitting for this bend, or when the pieces are too short for the fittings.");
+        }
+        if (transaction.Commit() != TransactionStatus.Committed)
+            throw new InvalidOperationException("Revit did not accept the jump, and nothing was changed.");
+        result.Segments = segments.Select(s => s.Id.Value).ToList();
+        result.Fittings = fittings.Select(f => f.Id.Value).ToList();
+        Log.Write($"scavallo: {result.Segments.Count} tratti e {result.Fittings.Count} raccordi nuovi, {result.Copied.Count} parametri mantenuti, {result.NotCopied.Count} non scritti");
+        return result;
+    });
+
+    /// <summary>Gives a new element the workset and the parameters to keep of the piece it is joined to.</summary>
+    static void Keep(Document doc, Element source, Element made, string kind, List<string> copied, List<string> notCopied)
+    {
+        if (doc.IsWorkshared)
+        {
+            Parameter? from = source.get_Parameter(BuiltInParameter.ELEM_PARTITION_PARAM), to = made.get_Parameter(BuiltInParameter.ELEM_PARTITION_PARAM);
+            if (from is not null && to is { IsReadOnly: false })
+            {
+                if (to.AsInteger() != from.AsInteger()) to.Set(from.AsInteger());
+                copied.Add("Workset");
+            }
+            else notCopied.Add($"Workset → {made.Id.Value}");
+        }
+        foreach (Parameter p in source.Parameters)
+        {
+            if (p.Definition?.Name is not string name || KeptParameters.Find(kind, name) is null) continue;
+            Parameter? q = made.LookupParameter(name);
+            if (q is null || q.IsReadOnly || q.StorageType != p.StorageType)
+            {
+                notCopied.Add($"{name} → {made.Id.Value}");
+                continue;
+            }
+            switch (p.StorageType)
+            {
+                case StorageType.String: q.Set(p.AsString() ?? ""); break;
+                case StorageType.Integer: q.Set(p.AsInteger()); break;
+                case StorageType.Double: q.Set(p.AsDouble()); break;
+                case StorageType.ElementId: q.Set(p.AsElementId()); break;
+                default: continue;
+            }
+            copied.Add(name);
+        }
+    }
 
     // ---- geometry parts --------------------------------------------------
 
@@ -971,8 +1210,10 @@ public sealed class RevitModelSource : IModelSource
         using (var transaction = new Transaction(doc, "Clash-MCP: vista"))
         {
             transaction.Start();
-            view = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>()
-                       .FirstOrDefault(v => !v.IsTemplate && v.Name == ViewName) ?? CreateView(doc);
+            View3D? existing = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>()
+                       .FirstOrDefault(v => !v.IsTemplate && v.Name == ViewName);
+            view = existing ?? CreateView(doc);
+            MatchPhase(doc, view, existing is null);
             if (sectionBox)
             {
                 box = box.Grow(1.5); // feet, about half a metre around the elements
@@ -1050,6 +1291,52 @@ public sealed class RevitModelSource : IModelSource
         {
             try { Directory.Delete(dir, true); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    static readonly HashSet<ViewType> ModelViews = new()
+    {
+        ViewType.FloorPlan, ViewType.CeilingPlan, ViewType.EngineeringPlan, ViewType.AreaPlan,
+        ViewType.Section, ViewType.Elevation, ViewType.Detail, ViewType.ThreeD,
+    };
+
+    /// <summary>The phase and the phase filter of a view of the model, or null when it has none.</summary>
+    static (ElementId Phase, ElementId Filter)? PhaseOf(View v)
+    {
+        if (v.IsTemplate || !ModelViews.Contains(v.ViewType)) return null;
+        ElementId? phase = v.get_Parameter(BuiltInParameter.VIEW_PHASE)?.AsElementId();
+        ElementId? filter = v.get_Parameter(BuiltInParameter.VIEW_PHASE_FILTER)?.AsElementId();
+        if (phase is null || phase.Value <= 0 || filter is null) return null;
+        return (phase, filter);
+    }
+
+    /// <summary>
+    /// Gives the view of the register the phase and the phase filter the project works with, so that it
+    /// shows what the other views show and not, for instance, what has been demolished. They are taken
+    /// from the view the person is looking at; when that is the view of the register itself, a new view
+    /// takes the pair most used among the other views and an existing one keeps what it has.
+    /// </summary>
+    static void MatchPhase(Document doc, View3D view, bool isNew)
+    {
+        try
+        {
+            (ElementId Phase, ElementId Filter)? pair = null;
+            if (doc.ActiveView is View active && active.Id.Value != view.Id.Value) pair = PhaseOf(active);
+            if (pair is null && isNew)
+                pair = new FilteredElementCollector(doc).OfClass(typeof(View)).Cast<View>()
+                    .Where(v => v.Id.Value != view.Id.Value)
+                    .Select(PhaseOf).Where(p => p is not null).Select(p => p!.Value)
+                    .GroupBy(p => (p.Phase.Value, p.Filter.Value))
+                    .OrderByDescending(g => g.Count())
+                    .Select(g => ((ElementId, ElementId)?)g.First()).FirstOrDefault();
+            if (pair is not (ElementId phase, ElementId filter)) return;
+            Parameter? p1 = view.get_Parameter(BuiltInParameter.VIEW_PHASE), p2 = view.get_Parameter(BuiltInParameter.VIEW_PHASE_FILTER);
+            if (p1 is { IsReadOnly: false } && p1.AsElementId()?.Value != phase.Value) p1.Set(phase);
+            if (p2 is { IsReadOnly: false } && p2.AsElementId()?.Value != filter.Value) p2.Set(filter);
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            // A view that cannot take the phase is still better than no view.
         }
     }
 

@@ -113,6 +113,7 @@ public static class Prompts
             " 2) Mostrale nel modello e guarda l'immagine." +
             " 3) Dimmi quale dei due lati conviene spostare e perché. Di solito si sposta l'impianto più piccolo e non la struttura." +
             " 4) Prova due o tre spostamenti brevi, senza modificare il modello, e dimmi per ognuno quante interferenze toglie e se ne crea di nuove. Sposta insieme tutto quello che è legato all'elemento, non il pezzo da solo: i tratti collegati anche oltre le derivazioni, gli elementi fissati sopra come le scatole su una canalina, e i tubi che partono da quelli. Dimmi quanti elementi si sposterebbero e perché, e gli ID di quelli che restano fermi e verrebbero tirati." +
+            " Per una passerella o un tubo protettivo, se spostare tutto il tratto è troppo, prova uno scavallo dell'ostacolo: dimmi da dove a dove, di quanto sale o scende, con che angolo, e cosa toccherebbero i nuovi tratti." +
             " 5) Proponimi il migliore e fermati: lo spostamento vero si fa solo se te lo chiedo, e lo confermo io nel programma." +
             " Se nessuno spostamento semplice funziona, dillo e spiega cosa andrebbe ridisegnato.",
             new PromptArgument("gruppo", "Chiave del gruppo, come compare nell'elenco dei gruppi.", Required: true)),

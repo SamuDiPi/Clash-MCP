@@ -447,6 +447,69 @@ public class ConnectorTests
     }
 
     [Fact]
+    public void A_tray_jumps_over_an_obstacle_and_the_new_pieces_keep_its_parameters()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo tray = El(1, "Pipes"), beam = El(10, "Structural Framing"), wall = El(20, "Walls");
+        source.Next = new() { Raw(tray, beam) };
+        service.RunTest("pipes-beams", 10);
+        ElementInfo up = El(-1, "Pipes"), top = El(-2, "Pipes");
+        source.Jump = new BypassPlan
+        {
+            Kind = "cableTray", LengthMm = 3000, RiseMm = 300, LeavesAtMm = 900, ReturnsAtMm = 2100, TopLengthMm = 600,
+            Touched = { 1 }, Temporary = { -1, -2, -3 },
+            // The new pieces touch each other and the piece not yet cut: neither counts. The wall does.
+            Clashes = { Raw(up, top), Raw(up, tray), Raw(top, wall), Raw(wall, top) },
+        };
+        var obstacle = new ElementRef("", 10);
+
+        BypassOutcome tried = service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 300);
+        Assert.True(tried.ObstacleCleared);
+        Assert.Equal(20, Assert.Single(tried.Hits).Id);
+        Assert.Equal((45, 100), (tried.AngleDeg, tried.MarginMm));
+        Assert.Equal("Workset", tried.Parameters[0]);
+        Assert.Contains("Coperchio", tried.Parameters);
+        Assert.False(tried.Applied);
+        Assert.Null(source.Jumped);
+        Assert.Throws<ArgumentException>(() => service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 0));
+        Assert.Throws<ArgumentException>(() => service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 300, angleDeg: 5));
+
+        source.Jump.Clashes.Add(Raw(top, beam));
+        Assert.False(service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 300).ObstacleCleared);
+
+        // Built only after the person at the model agrees.
+        approver.Answer = Decision.Rejected;
+        Assert.False(service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 300).Applied);
+        Assert.Null(source.Jumped);
+        approver.Answer = Decision.Approved;
+        BypassOutcome done = service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 300, 150, 30);
+        Assert.True(done.Applied);
+        Assert.Equal((150, 30), (source.Jumped!.MarginMm, source.Jumped.AngleDeg));
+        Assert.Equal(4, done.Built!.Fittings.Count);
+        Assert.Single(done.Built.NotCopied);
+        Assert.Equal(2, approver.Asked);
+
+        // Refused without asking when someone else holds the piece.
+        source.Edit = new EditStatus { Shared = true, Held = { new HeldElement(1, "anna") } };
+        Assert.Throws<InvalidOperationException>(() => service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 300));
+        Assert.Equal(2, approver.Asked);
+    }
+
+    [Fact]
+    public void The_parameters_to_keep_are_recognised_by_name()
+    {
+        foreach (string name in new[] { "Alimentazione", "COPERCHIO", "Finitura", "Impianto", "Posa", "Quantità", "quantita", "Scomparti", "N. setti", "Scomparti o setti", "Tipologia" })
+            Assert.NotNull(KeptParameters.Find("cableTray", name));
+        foreach (string name in new[] { "Disposable", "Settore", "Commenti", "Lunghezza" })
+            Assert.Null(KeptParameters.Find("cableTray", name));
+        Assert.Null(KeptParameters.Find("conduit", "Coperchio"));
+        Assert.Null(KeptParameters.Find("conduit", "Scomparti o setti"));
+        Assert.Equal("Tipologia", KeptParameters.Find("conduit", "Tipologia"));
+        Assert.Equal(7, KeptParameters.Names("conduit").Count);
+        Assert.Equal(9, KeptParameters.Names("cableTray").Count);
+    }
+
+    [Fact]
     public void The_assistant_is_told_to_name_elements_by_their_id()
     {
         var server = new McpServer((tool, args, progress) => new ToolAnswer("{}"));

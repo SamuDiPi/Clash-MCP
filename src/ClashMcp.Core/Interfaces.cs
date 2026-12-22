@@ -54,6 +54,18 @@ public interface IModelSource
     /// </summary>
     void Move(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm);
 
+    /// <summary>
+    /// Works out a jump of a straight cable tray or conduit over an obstacle and says what its new
+    /// straight pieces would clash with in this test. Nothing is left changed in the model.
+    /// </summary>
+    BypassPlan TryBypass(BypassRequest request, TestDefinition test, SearchOptions options);
+
+    /// <summary>
+    /// Builds the jump as one change: cuts the piece, adds the new straight pieces and the fittings,
+    /// and gives them the workset and the parameters to keep of the piece they are joined to.
+    /// </summary>
+    BypassResult Bypass(BypassRequest request);
+
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
 
@@ -101,4 +113,5 @@ public interface IApprover
     /// <param name="openClashes">Open clashes that exist only because of this geometry and would be removed.</param>
     Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);
     Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
+    Decision ConfirmBypass(BypassOutcome outcome);
 }

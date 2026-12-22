@@ -88,6 +88,15 @@ sealed class FakeSource : IModelSource
         return set;
     }
 
+    public BypassPlan Jump = new();
+    public BypassRequest? Jumped;
+    public BypassPlan TryBypass(BypassRequest request, TestDefinition test, SearchOptions options) => Jump;
+    public BypassResult Bypass(BypassRequest request)
+    {
+        Jumped = request;
+        return new BypassResult { Segments = { 901, 902, 903, 904 }, Fittings = { 911, 912, 913, 914 }, Copied = { "Workset", "Impianto" }, NotCopied = { "Coperchio → 911" } };
+    }
+
     public EditStatus EditState(IReadOnlyList<ElementRef> elements) => Edit;
 
     public void Move(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm)
@@ -115,6 +124,8 @@ sealed class FakeApprover : IApprover
     public int Asked;
     public int LastAffected;
     public MoveOutcome? LastMove;
+    public BypassOutcome? LastJump;
+    public Decision ConfirmBypass(BypassOutcome outcome) { Asked++; LastJump = outcome; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note) { Asked++; return Answer; }

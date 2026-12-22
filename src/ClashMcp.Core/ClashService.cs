@@ -907,6 +907,72 @@ public sealed class ClashService
         return outcome;
     }
 
+    // ---- going over an obstacle ---------------------------------------
+
+    /// <summary>What a jump of a tray or conduit over an obstacle would do. Nothing changes in the model.</summary>
+    public BypassOutcome TryBypass(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm = null, double? angleDeg = null)
+    {
+        Sync();
+        return BypassTrial(testName, id, obstacle, dxMm, dyMm, dzMm, marginMm, angleDeg).Outcome;
+    }
+
+    (BypassOutcome Outcome, BypassRequest Request) BypassTrial(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm, double? angleDeg)
+    {
+        if (dxMm == 0 && dyMm == 0 && dzMm == 0) throw new ArgumentException("Say where the piece must pass: dzMm to go over or under, dxMm or dyMm to go round.");
+        double angle = angleDeg ?? 45, margin = marginMm ?? 100;
+        if (angle < 15 || angle > 90) throw new ArgumentException("angle must be between 15 and 90 degrees.");
+        if (margin < 0) throw new ArgumentException("marginMm cannot be negative.");
+        if (id <= 0 || obstacle.Id <= 0) throw new ArgumentException("Give the id of the piece and the id of the obstacle.");
+        var request = new BypassRequest { Id = id, Obstacle = obstacle, DxMm = dxMm, DyMm = dyMm, DzMm = dzMm, MarginMm = margin, AngleDeg = angle };
+        TestDefinition test;
+        var options = new SearchOptions();
+        lock (_lock)
+        {
+            test = Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.");
+            options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
+        }
+        BypassPlan plan = _source.TryBypass(request, test, options);
+        EditStatus edit = _source.EditState(plan.Touched.Select(t => new ElementRef("", t)).ToList());
+
+        var temporary = plan.Temporary.ToHashSet();
+        bool IsNew(ElementInfo e) => e.Document.Length == 0 && temporary.Contains(e.Id);
+        var outcome = new BypassOutcome
+        {
+            Id = id, Obstacle = obstacle.Id, Kind = plan.Kind,
+            LengthMm = plan.LengthMm, RiseMm = plan.RiseMm, LeavesAtMm = plan.LeavesAtMm, ReturnsAtMm = plan.ReturnsAtMm, TopLengthMm = plan.TopLengthMm,
+            MarginMm = margin, AngleDeg = angle,
+            Parameters = KeptParameters.Names(plan.Kind),
+            Warnings = plan.Warnings.Count > 0 ? plan.Warnings : null,
+            Edit = edit.Shared ? edit : null,
+        };
+        foreach (RawClash r in plan.Clashes.Where(r => Counts(test, r)))
+        {
+            if (IsNew(r.A) == IsNew(r.B)) continue;           // between the new pieces, where the fittings will be
+            ElementInfo other = IsNew(r.A) ? r.B : r.A;
+            if (other.Document.Length == 0 && other.Id == id) continue; // the piece itself, not cut yet in the trial
+            if (!outcome.Hits.Any(h => h.Id == other.Id && string.Equals(h.Document, other.Document, StringComparison.OrdinalIgnoreCase)))
+                outcome.Hits.Add(other);
+        }
+        outcome.ObstacleCleared = !outcome.Hits.Any(h => h.Id == obstacle.Id && string.Equals(h.Document, obstacle.Document, StringComparison.OrdinalIgnoreCase));
+        return (outcome, request);
+    }
+
+    /// <summary>Builds the jump after showing the person at the model what it does.</summary>
+    public BypassOutcome ApplyBypass(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm = null, double? angleDeg = null)
+    {
+        Sync();
+        (BypassOutcome outcome, BypassRequest request) = BypassTrial(testName, id, obstacle, dxMm, dyMm, dzMm, marginMm, angleDeg);
+        if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
+        Decision decision = _approver.ConfirmBypass(outcome);
+        outcome.UserDecision = decision.ToString();
+        if (decision == Decision.Approved)
+        {
+            outcome.Built = _source.Bypass(request);
+            outcome.Applied = true;
+        }
+        return outcome;
+    }
+
     // ---- non-physical geometry -----------------------------------------
 
     /// <summary>The parts of the geometry of the given categories, each with the exclusion that names it.</summary>
