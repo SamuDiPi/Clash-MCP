@@ -8,6 +8,12 @@ sealed class FakeSource : IModelSource
     public readonly string Dir = Path.Combine(Path.GetTempPath(), "clash-mcp-tests", Guid.NewGuid().ToString("N"));
     public List<RawClash> Next = new();
     public List<ElementRef> Shown = new();
+    public List<string> Warnings = new();
+    public List<GeometryPart> Parts = new();
+    /// <summary>When set, a search asked with OnlyChanged checks only these elements.</summary>
+    public List<string>? Changed;
+    public List<RawClash> AfterMove = new();
+    public (ElementRef Element, double X, double Y, double Z)? Moved;
     public bool Open = true;
     public int DelayMs;
     public Exception? Fail;
@@ -22,24 +28,41 @@ sealed class FakeSource : IModelSource
         Title = "model",
         Levels = { "L1", "L2" },
         Categories = { ["Pipes"] = 10, ["Structural Framing"] = 40 },
+        CategoryCodes = { ["Pipes"] = "OST_PipeCurves", ["Structural Framing"] = "OST_StructuralFraming" },
     };
 
-    public List<GeometryPart> Parts = new();
     public IReadOnlyList<GeometryPart> DescribeGeometry(IReadOnlyList<string> categories) =>
         Parts.Where(p => categories.Contains(p.Category, StringComparer.OrdinalIgnoreCase))
              .Select(p => new GeometryPart { Category = p.Category, Subcategory = p.Subcategory, Parameter = p.Parameter, SwitchedOn = p.SwitchedOn, Elements = p.Elements, Solids = p.Solids, AverageVolumeCm3 = p.AverageVolumeCm3, AlwaysExcluded = p.AlwaysExcluded }).ToList();
 
-    /// <summary>Like the real search: a clash on an excluded part is not reported.</summary>
-    public List<string> Warnings = new();
-    public SearchResult FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress)
+    static bool Excluded(RawClash c, IReadOnlyList<GeometryExclusion> exclusions) =>
+        exclusions.Any(x => x.Covers(c.A.Category, c.A.Part) || x.Covers(c.B.Category, c.B.Part));
+
+    /// <summary>Like the real search: a clash on an excluded part is not reported, and it stops when asked.</summary>
+    public SearchResult FindClashes(TestDefinition test, SearchOptions options)
     {
-        List<RawClash> kept = Next.Where(c => !exclusions.Any(x => x.Covers(c.A.Category, c.A.Part) || x.Covers(c.B.Category, c.B.Part))).ToList();
-        progress(0, Next.Count);
-        if (DelayMs > 0) Thread.Sleep(DelayMs);
+        List<RawClash> kept = Next.Where(c => !Excluded(c, options.Exclusions)).ToList();
+        options.Progress(0, Next.Count);
+        for (int waited = 0; waited < DelayMs; waited += 20)
+        {
+            options.Cancel.ThrowIfCancellationRequested();
+            Thread.Sleep(20);
+        }
         if (Fail is not null) throw Fail;
-        progress(Next.Count, Next.Count);
-        return new SearchResult { Clashes = kept, Warnings = Warnings.ToList() };
+        options.Progress(Next.Count, Next.Count);
+        var result = new SearchResult { Clashes = kept, Warnings = Warnings.ToList() };
+        if (options.OnlyChanged && Changed is not null)
+        {
+            result.CheckedRefs = Changed.ToList();
+            result.Clashes = kept.Where(c => Changed.Contains(c.A.Ref()) || Changed.Contains(c.B.Ref())).ToList();
+        }
+        return result;
     }
+
+    public SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options) =>
+        new() { Clashes = AfterMove.Where(c => !Excluded(c, options.Exclusions)).ToList() };
+
+    public void Move(ElementRef element, double dxMm, double dyMm, double dzMm) => Moved = (element, dxMm, dyMm, dzMm);
 
     public ElementInfo? GetElement(ElementRef element) =>
         Next.SelectMany(c => new[] { c.A, c.B }).FirstOrDefault(e => e.Id == element.Id && e.Document == element.Document);
@@ -51,11 +74,13 @@ sealed class FakeApprover : IApprover
 {
     public Decision Answer = Decision.Approved;
     public int Asked;
+    public int LastAffected;
+    public MoveOutcome? LastMove;
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note) { Asked++; return Answer; }
-    public int LastAffected;
     public Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes) { Asked++; LastAffected = openClashes; return Answer; }
+    public Decision ConfirmMove(ElementRef element, double dxMm, double dyMm, double dzMm, MoveOutcome outcome) { Asked++; LastMove = outcome; return Answer; }
 }
 
 static class Make
@@ -72,8 +97,8 @@ static class Make
         return e;
     }
 
-    public static RawClash Raw(ElementInfo a, ElementInfo b, double volume = 100, bool verified = true) =>
-        new() { A = a, B = b, VolumeCm3 = volume, Verified = verified, X = 1, Y = 2, Z = 3 };
+    public static RawClash Raw(ElementInfo a, ElementInfo b, double volume = 100, bool verified = true, string? relation = null) =>
+        new() { A = a, B = b, VolumeCm3 = volume, Verified = verified, Relation = relation, X = 1, Y = 2, Z = 3 };
 
     public static (ClashService Service, FakeSource Source, FakeApprover Approver) Service()
     {

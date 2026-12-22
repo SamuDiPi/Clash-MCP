@@ -12,10 +12,16 @@ public sealed class RevitModelSource : IModelSource
     /// <summary>How many elements of a category are read to describe its geometry.</summary>
     const int SampleSize = 300;
     const int MaxSwitchParameters = 40;
+    const int MaxFamiliesToOpen = 25;
 
     readonly RevitBridge _bridge;
+    readonly ChangeTracker? _tracker;
 
-    public RevitModelSource(RevitBridge bridge) => _bridge = bridge;
+    public RevitModelSource(RevitBridge bridge, ChangeTracker? tracker = null)
+    {
+        _bridge = bridge;
+        _tracker = tracker;
+    }
 
     // ---- model -----------------------------------------------------------
 
@@ -30,13 +36,33 @@ public sealed class RevitModelSource : IModelSource
     public ModelInfo GetModel() => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
+        return new ModelInfo { Title = doc.Title, StorePath = StorePath(doc) };
+    });
+
+    /// <summary>
+    /// The register sits beside the model. For a workshared model that means beside the central
+    /// model, so that everyone on the project reads and writes the same register.
+    /// </summary>
+    static string StorePath(Document doc)
+    {
         string path = doc.PathName;
+        if (doc.IsWorkshared)
+        {
+            try
+            {
+                string central = ModelPathUtils.ConvertModelPathToUserVisiblePath(doc.GetWorksharingCentralModelPath());
+                if (Path.IsPathRooted(central) && Directory.Exists(Path.GetDirectoryName(central))) path = central;
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException)
+            {
+                // No central model reachable: the register stays beside the local copy.
+            }
+        }
         bool besideModel = !string.IsNullOrEmpty(path) && !doc.IsModelInCloud && Path.IsPathRooted(path);
-        string store = besideModel
+        return besideModel
             ? Path.ChangeExtension(path, ".clash.json")
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "Clash-MCP", SafeName(doc.Title) + ".clash.json");
-        return new ModelInfo { Title = doc.Title, StorePath = store };
-    });
+    }
 
     static string SafeName(string name)
     {
@@ -64,6 +90,17 @@ public sealed class RevitModelSource : IModelSource
         parts.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase))
         ?? throw new KeyNotFoundException($"No linked model named '{name}' is loaded.");
 
+    /// <summary>The name of a built-in category that is the same in every language, like OST_PipeCurves.</summary>
+    static string? CodeOf(Category? category)
+    {
+        if (category is null || category.Id.Value >= 0) return null;
+        var builtIn = (BuiltInCategory)(int)category.Id.Value;
+        return Enum.IsDefined(typeof(BuiltInCategory), builtIn) ? builtIn.ToString() : null;
+    }
+
+    static bool InNames(Category? category, ICollection<string> names) =>
+        category is not null && (names.Contains(category.Name) || (CodeOf(category) is string code && names.Contains(code)));
+
     public ModelSummary Describe() => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
@@ -80,18 +117,20 @@ public sealed class RevitModelSource : IModelSource
                 Category? category = e.Category;
                 if (category is null || category.CategoryType != CategoryType.Model || e.ViewSpecific) continue;
                 counts[category.Name] = counts.GetValueOrDefault(category.Name) + 1;
+                if (!summary.CategoryCodes.ContainsKey(category.Name) && CodeOf(category) is string code)
+                    summary.CategoryCodes[category.Name] = code;
             }
         }
         foreach ((string name, int count) in counts) summary.Categories[name] = count;
         return summary;
     });
 
-    /// <summary>The elements of a model whose category has one of the given names.</summary>
+    /// <summary>The elements of a model whose category has one of the given names or codes.</summary>
     static IEnumerable<Element> ElementsOf(Document doc, ICollection<string> categoryNames)
     {
         var filters = new List<ElementFilter>();
         foreach (Category category in doc.Settings.Categories)
-            if (categoryNames.Contains(category.Name))
+            if (InNames(category, categoryNames))
                 filters.Add(new ElementCategoryFilter(category.Id));
         if (filters.Count == 0) return Enumerable.Empty<Element>();
         ElementFilter filter = filters.Count == 1 ? filters[0] : new LogicalOrFilter(filters);
@@ -112,23 +151,34 @@ public sealed class RevitModelSource : IModelSource
             UniqueId = e.UniqueId,
             Document = part.Name,
             Category = e.Category?.Name ?? "",
+            CategoryCode = CodeOf(e.Category),
             Name = type is ElementType t ? $"{t.FamilyName} : {t.Name}" : e.Name,
             Level = LevelName(doc, e),
             System = Text(e, BuiltInParameter.RBS_SYSTEM_NAME_PARAM)
                      ?? e.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsValueString()
                      ?? e.get_Parameter(BuiltInParameter.RBS_DUCT_SYSTEM_TYPE_PARAM)?.AsValueString(),
             SizeMm = SizeMm(e),
-            IfcGuid = Text(e, BuiltInParameter.IFC_GUID),
+            IfcGuid = IfcGuidOf(doc, e),
         };
         AddParameters(info.Params, e, allParameters);
         if (type is not null) AddParameters(info.Params, type, allParameters);
         return info;
     }
 
+    /// <summary>The identifier the element has, or will have, in an IFC export of its model.</summary>
+    static string? IfcGuidOf(Document doc, Element e)
+    {
+        string? written = Text(e, BuiltInParameter.IFC_GUID);
+        if (written is not null) return written;
+        try { return IfcGuid.FromGuid(ExportUtils.GetExportId(doc, e.Id)); }
+        catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
+    }
+
     static ElementInfo WithPart(ElementInfo info, string? part) => new()
     {
         Id = info.Id, UniqueId = info.UniqueId, IfcGuid = info.IfcGuid, Document = info.Document, Category = info.Category,
-        Name = info.Name, Level = info.Level, System = info.System, SizeMm = info.SizeMm, Part = part, Params = info.Params,
+        CategoryCode = info.CategoryCode, Name = info.Name, Level = info.Level, System = info.System, SizeMm = info.SizeMm,
+        Part = part, Params = info.Params,
     };
 
     static readonly BuiltInParameter[] LevelParameters =
@@ -211,95 +261,199 @@ public sealed class RevitModelSource : IModelSource
 
     // ---- search ----------------------------------------------------------
 
+    /// <summary>An element taking part in a search. Its solids are read only when a candidate pair needs them.</summary>
     sealed class Item
     {
-        public required (int Part, long Id) Key;
-        public required List<PartSolid> Solids;
-        public required Box Box;
-        public required ElementInfo Info;
+        public required int Part;
+        public required long Id;
+        /// <summary>True when the element is checked through its clearance zone, not its body.</summary>
+        public required bool Zone;
+        public required ModelPart Model;
+        public required Element Element;
+        /// <summary>The box of the whole element, grown by the clearance depth for a zone: never smaller than its solids.</summary>
+        public required Box Rough;
+        public List<PartSolid>? Solids;
+        public ElementInfo? Info;
     }
 
-    public SearchResult FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress) =>
-        _bridge.Run(app => Search(ActiveDoc(app), test, exclusions, progress));
-
-    static SearchResult Search(Document doc, TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress)
+    sealed class Run
     {
-        var result = new SearchResult();
-        List<ModelPart> parts = Parts(doc, test.IncludeLinks);
-        HashSet<string> namesA = NameSet(test.CategoriesA), namesB = NameSet(test.CategoriesB);
-        (double Low, double High)? band = test.Level is null ? null : LevelBand(doc, test.Level);
+        public required Document Doc;
+        public required List<ModelPart> Parts;
+        public required TestDefinition Test;
+        public required SearchOptions Options;
+        public readonly SearchResult Result = new();
+        public readonly Dictionary<(int, long, bool), Item?> Cache = new();
+        public FamilySwitches? Switches;
+        public int WithoutZone;
+        public double ClearanceFeet => (Test.ClearanceMm ?? 0) / FeetToMm;
+        public bool IsClearance => Test.Kind == "clearance";
+        public HashSet<string> NamesA => NameSet(Test.CategoriesA);
+        public HashSet<string> NamesB => NameSet(Test.CategoriesB);
+        public HashSet<string> AllNames => NameSet(Test.CategoriesA.Concat(Test.CategoriesB));
+    }
 
-        // Solids switched by an excluded yes/no parameter are removed by switching the parameter off
-        // for the time of the search, inside a transaction that is always rolled back.
+    public SearchResult FindClashes(TestDefinition test, SearchOptions options) =>
+        _bridge.Run(app => Search(ActiveDoc(app), test, options, _tracker));
+
+    internal static SearchResult Search(Document doc, TestDefinition test, SearchOptions options, ChangeTracker? tracker)
+    {
+        var run = new Run { Doc = doc, Parts = Parts(doc, test.IncludeLinks), Test = test, Options = options };
+        long startedAt = tracker?.Now() ?? 0;
+        HashSet<long>? changed = options.OnlyChanged ? tracker?.ChangedSince(doc, test.Name) : null;
+
+        PrepareSwitches(run); // opens families: must come before any transaction
         using var transaction = new Transaction(doc, "Clash-MCP: ricerca");
         try
         {
-            SwitchOff(doc, transaction, exclusions, NameSet(namesA.Concat(namesB)), parts.Count > 1, result.Warnings);
-
-            var cache = new Dictionary<(int, long), Item?>();
-            List<Item> a = Items(parts, namesA, exclusions, band, cache);
-            List<Item> b = Items(parts, namesB, exclusions, band, cache);
-            var seen = new HashSet<((int, long), (int, long))>();
-
-            for (int i = 0; i < a.Count; i++)
-            {
-                progress(i, a.Count);
-                Item x = a[i];
-                foreach (Item y in b)
-                {
-                    if (x.Key == y.Key || !x.Box.Overlaps(y.Box)) continue;
-                    var pair = x.Key.CompareTo(y.Key) <= 0 ? (x.Key, y.Key) : (y.Key, x.Key);
-                    if (!seen.Add(pair)) continue;
-                    Solids.Hit? hit = Solids.Intersect(x.Solids, y.Solids);
-                    if (hit is null) continue;
-                    result.Clashes.Add(new RawClash
-                    {
-                        A = WithPart(x.Info, hit.PartA),
-                        B = WithPart(y.Info, hit.PartB),
-                        VolumeCm3 = hit.Volume * CubicFeetToCm3,
-                        X = hit.Point.X * FeetToM,
-                        Y = hit.Point.Y * FeetToM,
-                        Z = hit.Point.Z * FeetToM,
-                        Verified = hit.Verified,
-                    });
-                }
-            }
-            progress(a.Count, a.Count);
+            SwitchOff(run, transaction);
+            List<Item> a = Items(run, run.NamesA, run.IsClearance);
+            List<Item> b = Items(run, run.NamesB, false);
+            Pairs(run, a, b, changed is null ? null : item => item.Model.IsHost && changed.Contains(item.Id));
         }
         finally
         {
             if (transaction.HasStarted()) transaction.RollBack();
         }
-        return result;
+
+        if (changed is not null)
+        {
+            run.Result.CheckedRefs = changed.Select(id => "#" + id).ToList();
+            if (run.Parts.Count > 1) run.Result.Warnings.Add("Only the elements changed in the host model were checked again. Changes inside linked models are not seen: run the test in full after reloading a link.");
+        }
+        else tracker?.FullSearchDone(doc, test.Name, startedAt);
+
+        if (run.WithoutZone > 0)
+            run.Result.Warnings.Add($"{run.WithoutZone} elements of side A have no front to measure a clearance from (not a family instance, or facing up or down) and were not checked.");
+        if (run.Switches is not null)
+            run.Result.Warnings.Add($"Exclusions by parameter were applied by recognising the solids inside the families, because the model is workshared, read-only or has links: {run.Switches.FamiliesInspected} families read, {run.Switches.SolidsRecognised} solids recognised. A solid whose size depends on instance parameters may not be recognised and is then checked like any other.");
+        return run.Result;
     }
 
-    /// <summary>The elements of the given categories with their checked solids, in every model, inside the level band.</summary>
-    static List<Item> Items(List<ModelPart> parts, HashSet<string> names, IReadOnlyList<GeometryExclusion> exclusions,
-        (double Low, double High)? band, Dictionary<(int, long), Item?> cache)
+    /// <summary>The elements of the given categories, in every model, inside the level band.</summary>
+    static List<Item> Items(Run run, HashSet<string> names, bool zone)
     {
+        (double Low, double High)? band = run.Test.Level is null ? null : LevelBand(run.Doc, run.Test.Level);
         var items = new List<Item>();
-        for (int p = 0; p < parts.Count; p++)
+        for (int p = 0; p < run.Parts.Count; p++)
         {
-            ModelPart part = parts[p];
+            ModelPart part = run.Parts[p];
             foreach (Element e in ElementsOf(part.Doc, names))
             {
-                (int, long) key = (p, e.Id.Value);
-                if (!cache.TryGetValue(key, out Item? item))
+                run.Options.Cancel.ThrowIfCancellationRequested();
+                (int, long, bool) key = (p, e.Id.Value, zone);
+                if (!run.Cache.TryGetValue(key, out Item? item))
                 {
-                    string category = e.Category?.Name ?? "";
-                    List<PartSolid> solids = Solids.Of(part, e)
-                        .Where(s => !exclusions.Any(x => x.Parameter is null && x.Covers(category, s.Part))).ToList();
-                    Box box = solids.Aggregate(Box.Empty, (acc, s) => acc.Union(s.Box));
+                    Box rough = Box.Of(e.get_BoundingBox(null), part.IsHost ? null : part.ToHost);
+                    if (zone) rough = rough.Grow(run.ClearanceFeet);
                     const double eps = 1e-6;
-                    bool inBand = band is null || (box.MaxZ > band.Value.Low + eps && box.MinZ < band.Value.High - eps);
-                    item = solids.Count == 0 || !inBand ? null
-                        : new Item { Key = key, Solids = solids, Box = box, Info = Info(part, e, allParameters: false) };
-                    cache[key] = item;
+                    bool inBand = band is null || (rough.MaxZ > band.Value.Low + eps && rough.MinZ < band.Value.High - eps);
+                    item = rough.IsEmpty || !inBand ? null
+                        : new Item { Part = p, Id = e.Id.Value, Zone = zone, Model = part, Element = e, Rough = rough };
+                    run.Cache[key] = item;
                 }
                 if (item is not null) items.Add(item);
             }
         }
         return items;
+    }
+
+    static List<PartSolid> SolidsOf(Run run, Item item)
+    {
+        if (item.Solids is not null) return item.Solids;
+        string category = item.Element.Category?.Name ?? "";
+        string? code = CodeOf(item.Element.Category);
+        List<PartSolid> solids = Solids.Of(item.Model, item.Element, run.Switches)
+            .Where(s => !run.Options.Exclusions.Any(x => x.Covers(category, s.Part) || (code is not null && x.Covers(code, s.Part))))
+            .ToList();
+        if (item.Zone)
+        {
+            PartSolid? zone = Solids.ClearanceZone(item.Model, item.Element, solids, run.ClearanceFeet);
+            if (zone is null) run.WithoutZone++;
+            solids = zone is null ? new List<PartSolid>() : new List<PartSolid> { zone };
+        }
+        return item.Solids = solids;
+    }
+
+    /// <summary>
+    /// Checks every pair of A and B whose boxes overlap. With <paramref name="only"/>, just the
+    /// pairs where at least one element satisfies it.
+    /// </summary>
+    static void Pairs(Run run, List<Item> a, List<Item> b, Func<Item, bool>? only)
+    {
+        b = b.OrderBy(y => y.Rough.MinX).ToList();
+        var seen = new HashSet<((int, long, bool), (int, long, bool))>();
+        for (int i = 0; i < a.Count; i++)
+        {
+            run.Options.Cancel.ThrowIfCancellationRequested();
+            run.Options.Progress(i, a.Count);
+            Item x = a[i];
+            bool xWanted = only is null || only(x);
+            foreach (Item y in b)
+            {
+                if (y.Rough.MinX > x.Rough.MaxX) break; // b is sorted: nothing further can overlap
+                if ((x.Part == y.Part && x.Id == y.Id) || !x.Rough.Overlaps(y.Rough)) continue;
+                if (!xWanted && !only!(y)) continue;
+                (int, long, bool) kx = (x.Part, x.Id, x.Zone), ky = (y.Part, y.Id, y.Zone);
+                // A hard pair is the same whichever side each element came from; a zone pair is not.
+                var pair = x.Zone || kx.CompareTo(ky) <= 0 ? (kx, ky) : (ky, kx);
+                if (!seen.Add(pair)) continue;
+
+                List<PartSolid> sx = SolidsOf(run, x), sy = SolidsOf(run, y);
+                if (sx.Count == 0 || sy.Count == 0) continue;
+                Solids.Hit? hit = Solids.Intersect(sx, sy);
+                if (hit is null) continue;
+                x.Info ??= Info(x.Model, x.Element, allParameters: false);
+                y.Info ??= Info(y.Model, y.Element, allParameters: false);
+                run.Result.Clashes.Add(new RawClash
+                {
+                    A = WithPart(x.Info, hit.PartA),
+                    B = WithPart(y.Info, hit.PartB),
+                    VolumeCm3 = hit.Volume * CubicFeetToCm3,
+                    X = hit.Point.X * FeetToM,
+                    Y = hit.Point.Y * FeetToM,
+                    Z = hit.Point.Z * FeetToM,
+                    Verified = hit.Verified,
+                    Relation = x.Zone ? null : Relation(x, y),
+                });
+            }
+        }
+        run.Options.Progress(a.Count, a.Count);
+    }
+
+    /// <summary>"hosted" or "connected" when two elements of one model overlap because of how they are built.</summary>
+    static string? Relation(Item x, Item y)
+    {
+        if (x.Part != y.Part) return null;
+        try
+        {
+            Element a = x.Element, b = y.Element;
+            if (HostedIn(a, b) || HostedIn(b, a)) return "hosted";
+            if (ConnectedTo(a, b.Id) || ConnectedTo(b, a.Id)) return "connected";
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            // An element that cannot say what it is attached to is treated as unrelated.
+        }
+        return null;
+    }
+
+    static bool HostedIn(Element e, Element other) =>
+        e is FamilyInstance instance && (instance.Host?.Id == other.Id || instance.SuperComponent?.Id == other.Id);
+
+    static bool ConnectedTo(Element e, ElementId otherId)
+    {
+        ConnectorSet? connectors = e switch
+        {
+            MEPCurve curve => curve.ConnectorManager?.Connectors,
+            FamilyInstance instance => instance.MEPModel?.ConnectorManager?.Connectors,
+            _ => null,
+        };
+        if (connectors is null) return false;
+        foreach (Connector connector in connectors)
+            foreach (Connector other in connector.AllRefs)
+                if (other.Owner?.Id == otherId) return true;
+        return false;
     }
 
     /// <summary>The heights between a level of the host model and the next one above it, in host coordinates.</summary>
@@ -311,35 +465,56 @@ public sealed class RevitModelSource : IModelSource
         return (levels[i].ProjectElevation, i + 1 < levels.Count ? levels[i + 1].ProjectElevation : double.MaxValue);
     }
 
-    static void SwitchOff(Document doc, Transaction transaction, IReadOnlyList<GeometryExclusion> exclusions,
-        HashSet<string> testCategories, bool hasLinks, List<string> warnings)
+    static List<GeometryExclusion> ByParameter(Run run) => run.Options.Exclusions.Where(x => x.Parameter is not null).ToList();
+
+    /// <summary>True when the host model can have a parameter switched off for the time of a search.</summary>
+    static bool CanSwitch(Document doc) => !doc.IsReadOnly && !doc.IsWorkshared;
+
+    /// <summary>
+    /// Where a parameter cannot be switched off (workshared or read-only host, any link), reads the
+    /// families that have an excluded parameter so their switched solids can be recognised.
+    /// </summary>
+    static void PrepareSwitches(Run run)
     {
-        List<GeometryExclusion> byParameter = exclusions.Where(x => x.Parameter is not null).ToList();
-        if (byParameter.Count == 0) return;
-        string names = string.Join(", ", byParameter.Select(x => x.Parameter));
-        if (doc.IsReadOnly || doc.IsWorkshared)
+        List<GeometryExclusion> byParameter = ByParameter(run);
+        if (byParameter.Count == 0 || (CanSwitch(run.Doc) && run.Parts.Count == 1)) return;
+        run.Switches = new FamilySwitches();
+        HashSet<string> names = run.AllNames;
+        foreach (ModelPart part in run.Parts)
         {
-            // Changing a parameter in a workshared model borrows the element from the central model.
-            // Whether a rolled-back change does it too has to be checked before this is allowed.
-            warnings.Add($"The exclusions by parameter ({names}) were not applied: the model is {(doc.IsReadOnly ? "read-only" : "workshared")}. Solids switched on by these parameters were checked like any other.");
-            return;
+            if (part.IsHost && CanSwitch(run.Doc)) continue;
+            foreach (Element e in ElementsOf(part.Doc, names))
+            {
+                run.Options.Cancel.ThrowIfCancellationRequested();
+                if (e is not FamilyInstance instance) continue;
+                if (byParameter.Any(x => e.LookupParameter(x.Parameter!) is not null || instance.Symbol?.LookupParameter(x.Parameter!) is not null))
+                    run.Switches.Inspect(part.Doc, e);
+            }
         }
-        transaction.Start();
+    }
+
+    /// <summary>
+    /// Solids switched by an excluded yes/no parameter are removed by switching the parameter off
+    /// for the time of the search, inside a transaction that the caller always rolls back.
+    /// </summary>
+    static void SwitchOff(Run run, Transaction transaction)
+    {
+        List<GeometryExclusion> byParameter = ByParameter(run);
+        if (byParameter.Count == 0 || !CanSwitch(run.Doc)) return;
+        if (!transaction.HasStarted()) transaction.Start();
         var types = new HashSet<ElementId>();
         foreach (GeometryExclusion x in byParameter)
         {
-            var categories = x.Category is null ? testCategories : NameSet(new[] { x.Category });
-            foreach (Element e in ElementsOf(doc, categories))
+            HashSet<string> categories = x.Category is null ? run.AllNames : NameSet(new[] { x.Category });
+            foreach (Element e in ElementsOf(run.Doc, categories))
             {
                 SetYesNo(e, x.Parameter!, 0);
                 ElementId typeId = e.GetTypeId();
-                if (typeId != ElementId.InvalidElementId && types.Add(typeId) && doc.GetElement(typeId) is Element type)
+                if (typeId != ElementId.InvalidElementId && types.Add(typeId) && run.Doc.GetElement(typeId) is Element type)
                     SetYesNo(type, x.Parameter!, 0);
             }
         }
-        doc.Regenerate();
-        if (hasLinks)
-            warnings.Add($"The exclusions by parameter ({names}) work in the host model only. In linked models the solids are left out where the parameter is off.");
+        run.Doc.Regenerate();
     }
 
     static bool SetYesNo(Element e, string parameterName, int value)
@@ -349,6 +524,53 @@ public sealed class RevitModelSource : IModelSource
         try { return p.Set(value); }
         catch (Autodesk.Revit.Exceptions.ApplicationException) { return false; }
     }
+
+    // ---- moving an element -----------------------------------------------
+
+    static XYZ FeetVector(double dxMm, double dyMm, double dzMm) => new(dxMm / FeetToMm, dyMm / FeetToMm, dzMm / FeetToMm);
+
+    static Element HostElement(Document doc, ElementRef element)
+    {
+        if (element.Document.Length > 0) throw new InvalidOperationException("Only elements of the host model can be moved, not those of a linked model.");
+        if (doc.IsReadOnly) throw new InvalidOperationException("The model is read-only.");
+        return doc.GetElement(new ElementId(element.Id)) ?? throw new KeyNotFoundException($"No element with id {element.Id} in the host model.");
+    }
+
+    public SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        Element e = HostElement(doc, element);
+        if (doc.IsWorkshared)
+            throw new InvalidOperationException("A move cannot be tried in a workshared model yet: even a change that is undone would borrow the element from the central model.");
+        var run = new Run { Doc = doc, Parts = Parts(doc, test.IncludeLinks), Test = test, Options = options };
+        if (!InNames(e.Category, run.AllNames)) throw new ArgumentException("The element is not in the categories of this test.");
+
+        using var transaction = new Transaction(doc, "Clash-MCP: prova di spostamento");
+        try
+        {
+            transaction.Start();
+            SwitchOff(run, transaction);
+            ElementTransformUtils.MoveElement(doc, e.Id, FeetVector(dxMm, dyMm, dzMm));
+            doc.Regenerate();
+            Pairs(run, Items(run, run.NamesA, run.IsClearance), Items(run, run.NamesB, false), item => item.Model.IsHost && item.Id == element.Id);
+        }
+        finally
+        {
+            if (transaction.HasStarted()) transaction.RollBack();
+        }
+        return run.Result;
+    });
+
+    public void Move(ElementRef element, double dxMm, double dyMm, double dzMm) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        Element e = HostElement(doc, element);
+        using var transaction = new Transaction(doc, "Clash-MCP: spostamento");
+        transaction.Start();
+        ElementTransformUtils.MoveElement(doc, e.Id, FeetVector(dxMm, dyMm, dzMm));
+        if (transaction.Commit() != TransactionStatus.Committed)
+            throw new InvalidOperationException("Revit did not accept the move.");
+    });
 
     // ---- geometry parts --------------------------------------------------
 
@@ -380,7 +602,7 @@ public sealed class RevitModelSource : IModelSource
                     Category = category, Subcategory = name, Elements = elements, Solids = solids,
                     AverageVolumeCm3 = Math.Round(volume / elements * CubicFeetToCm3, 1),
                 });
-            result.AddRange(SwitchedParts(doc, parts[0], category));
+            result.AddRange(CanSwitch(doc) ? SwitchedByTrying(doc, parts[0], category) : SwitchedByReading(doc, category));
         }
         return result;
     });
@@ -389,11 +611,9 @@ public sealed class RevitModelSource : IModelSource
     /// The yes/no parameters of a category that add or remove solids. Found by trying: each parameter
     /// is flipped on one element inside a transaction that is rolled back, and the volume is compared.
     /// </summary>
-    static List<GeometryPart> SwitchedParts(Document doc, ModelPart host, string category)
+    static List<GeometryPart> SwitchedByTrying(Document doc, ModelPart host, string category)
     {
         var found = new List<GeometryPart>();
-        if (doc.IsReadOnly || doc.IsWorkshared) return found;
-
         // name -> (elements that have it, elements with it on, element to measure, element or type that holds it)
         var seen = new Dictionary<string, (int Have, int On, ElementId Sample, ElementId Holder)>(StringComparer.OrdinalIgnoreCase);
         int sampled = 0;
@@ -449,6 +669,38 @@ public sealed class RevitModelSource : IModelSource
         return found;
     }
 
+    /// <summary>The same, for a model where nothing may be changed: read from the families of a sample of elements.</summary>
+    static List<GeometryPart> SwitchedByReading(Document doc, string category)
+    {
+        var switches = new FamilySwitches();
+        var families = new HashSet<long>();
+        var stats = new Dictionary<string, (int Have, int On, double Volume)>(StringComparer.OrdinalIgnoreCase);
+        int sampled = 0;
+        foreach (Element e in ElementsOf(doc, NameSet(new[] { category })))
+        {
+            if (sampled++ >= SampleSize) break;
+            if (e is not FamilyInstance instance || instance.Symbol?.Family is not Family family) continue;
+            if (!families.Contains(family.Id.Value))
+            {
+                if (families.Count >= MaxFamiliesToOpen) continue;
+                families.Add(family.Id.Value);
+                switches.Inspect(doc, e);
+            }
+            foreach ((string parameter, double volume) in switches.Found(doc, instance))
+            {
+                Parameter? p = e.LookupParameter(parameter) ?? instance.Symbol.LookupParameter(parameter);
+                bool on = p is not null && IsYesNo(p) && p.AsInteger() == 1;
+                (int have, int onCount, double total) = stats.GetValueOrDefault(parameter);
+                stats[parameter] = (have + 1, onCount + (on ? 1 : 0), total + volume);
+            }
+        }
+        return stats.Select(s => new GeometryPart
+        {
+            Category = category, Parameter = s.Key, Elements = s.Value.Have, SwitchedOn = s.Value.On,
+            AverageVolumeCm3 = Math.Round(s.Value.Volume / s.Value.Have * CubicFeetToCm3, 1),
+        }).ToList();
+    }
+
     static double Volume(ModelPart host, Element? e) => e is null ? 0 : Solids.Of(host, e).Sum(s => s.Volume);
 
     // ---- view ------------------------------------------------------------
@@ -478,12 +730,12 @@ public sealed class RevitModelSource : IModelSource
                        .FirstOrDefault(v => !v.IsTemplate && v.Name == ViewName) ?? CreateView(doc);
             if (sectionBox)
             {
-                const double margin = 1.5; // feet, about half a metre around the elements
+                box = box.Grow(1.5); // feet, about half a metre around the elements
                 view.IsSectionBoxActive = true;
                 view.SetSectionBox(new BoundingBoxXYZ
                 {
-                    Min = new XYZ(box.MinX - margin, box.MinY - margin, box.MinZ - margin),
-                    Max = new XYZ(box.MaxX + margin, box.MaxY + margin, box.MaxZ + margin),
+                    Min = new XYZ(box.MinX, box.MinY, box.MinZ),
+                    Max = new XYZ(box.MaxX, box.MaxY, box.MaxZ),
                 });
             }
             else view.IsSectionBoxActive = false;

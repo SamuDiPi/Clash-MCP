@@ -5,8 +5,8 @@ namespace ClashMcp.Core;
 /// <summary>Applies approved rules to clashes. Pure and deterministic.</summary>
 public static class RuleEngine
 {
-    public static readonly string[] ElementFields = { "category", "name", "level", "system", "sizeMm", "document", "part" };
-    public static readonly string[] ClashFields = { "volumeCm3", "verified", "clashLevel" };
+    public static readonly string[] ElementFields = { "category", "categoryCode", "name", "level", "system", "sizeMm", "document", "part" };
+    public static readonly string[] ClashFields = { "volumeCm3", "verified", "clashLevel", "relation" };
     public static readonly string[] Ops = { "eq", "neq", "contains", "in", "lt", "lte", "gt", "gte", "exists", "missing" };
     public const string ParamPrefix = "param:";
 
@@ -64,6 +64,7 @@ public static class RuleEngine
         "volumeCm3" => clash.VolumeCm3.ToString(CultureInfo.InvariantCulture),
         "verified" => clash.Verified ? "true" : "false",
         "clashLevel" => clash.Level(),
+        "relation" => clash.Relation,
         _ => null,
     };
 
@@ -74,6 +75,7 @@ public static class RuleEngine
         return field switch
         {
             "category" => Blank(e.Category),
+            "categoryCode" => Blank(e.CategoryCode),
             "name" => Blank(e.Name),
             "level" => Blank(e.Level),
             "system" => Blank(e.System),

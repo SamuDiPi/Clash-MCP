@@ -34,7 +34,7 @@ public static class Tools
             ["type"] = "object",
             ["properties"] = Props(
                 ("side", Str("a, b or any (default). Conditions on a and b must hold for the two different elements, in either order.")),
-                ("field", Str("category, name, level, system, sizeMm, document, part (param:<name> or subcategory of the clashing solid, missing for the body), param:<parameter name> for an element; volumeCm3, verified, clashLevel for the clash.")),
+                ("field", Str("category, categoryCode (language-independent, prefer it), name, level, system, sizeMm, document, part (param:<name> or subcategory of the clashing solid, missing for the body), param:<parameter name> for an element; volumeCm3, verified, clashLevel, relation for the clash.")),
                 ("op", Str("eq, neq, contains, in (values separated by ;), lt, lte, gt, gte, exists, missing. Missing data satisfies only 'missing'.")),
                 ("value", Str("The value to compare with. Not needed for exists and missing."))),
             ["required"] = new JsonArray("field", "op"),
@@ -51,14 +51,17 @@ public static class Tools
                 (s, a) => s.ListTests()),
 
             new("save_test",
-                "Creates or replaces a saved test: every element of categoriesA is checked against every element of categoriesB. Keep tests narrow (one pair of disciplines, one level): a whole building in one test is slow and blocks the modelling program while it runs.",
+                "Creates or replaces a saved test: every element of categoriesA is checked against every element of categoriesB. Categories can be given by name or by the language-independent code from model_info. Keep tests narrow (one pair of disciplines, one level): a whole building in one test is slow and blocks the modelling program while it runs.",
                 Schema(Props(
                     ("name", Str("Name of the test.")),
                     ("categoriesA", StrList("Category names as model_info lists them.")),
                     ("categoriesB", StrList("Category names as model_info lists them.")),
                     ("level", Str("Limits the test to one level. Omit for all levels.")),
                     ("minVolumeCm3", Num("Tolerance: overlaps smaller than this are ignored as contact noise. Default 1.")),
-                    ("includeLinks", Bool("Also check elements of linked models. Default true."))),
+                    ("includeLinks", Bool("Also check elements of linked models. Default true.")),
+                    ("kind", Str("hard (default): solids of A against solids of B. clearance: the free space in front of each element of A, as deep as clearanceMm, against the solids of B; use it for panels and equipment that must stay reachable.")),
+                    ("clearanceMm", Num("For kind=clearance: depth of the free space in front of the elements of A, in millimetres. Ask the user for the value their rules require; do not assume one.")),
+                    ("includeRelated", Bool("Also record elements that overlap by construction: connected (pipe and fitting) or hosted (device and its ceiling). Default false."))),
                     "name", "categoriesA", "categoriesB"),
                 (s, a) => s.SaveTest(new TestDefinition
                 {
@@ -68,6 +71,9 @@ public static class Tools
                     Level = a.Str("level"),
                     MinVolumeCm3 = a.Number("minVolumeCm3") ?? 1.0,
                     IncludeLinks = a.Flag("includeLinks") ?? true,
+                    Kind = a.Str("kind") ?? "hard",
+                    ClearanceMm = a.Number("clearanceMm"),
+                    IncludeRelated = a.Flag("includeRelated") ?? false,
                 })),
 
             new("delete_test", "Deletes a saved test and the clashes it recorded.",
@@ -76,8 +82,16 @@ public static class Tools
 
             new("run_test",
                 "Runs a saved test and updates the register: clashes found again keep their state and notes, clashes no longer found become Resolved, resolved ones that come back are reopened. If the search is still going after the wait, the answer has running=true: call run_status until it ends.",
-                Schema(Props(("name", Str("Name of the test.")), ("waitSeconds", Num("How long to wait for the result. Default 40."))), "name"),
-                (s, a) => s.RunTest(a.Str("name") ?? "", a.Number("waitSeconds") ?? 40)),
+                Schema(Props(
+                    ("name", Str("Name of the test.")),
+                    ("waitSeconds", Num("How long to wait for the result. Default 40.")),
+                    ("onlyChanged", Bool("Check again only the elements changed since the last full run of this test in this session. Much faster after a small edit; the answer has partial=true when it was possible, otherwise everything is checked."))),
+                    "name"),
+                (s, a) => s.RunTest(a.Str("name") ?? "", a.Number("waitSeconds") ?? 40, a.Flag("onlyChanged") ?? false)),
+
+            new("cancel_run", "Stops the test that is running. The register stays as it was before the run.",
+                Schema(new JsonObject()),
+                (s, a) => new { stopping = s.CancelRun() }),
 
             new("run_status", "Progress or result of the test started with run_test.",
                 Schema(Props(("waitSeconds", Num("How long to wait for the result. Default 40.")))),
@@ -186,6 +200,24 @@ public static class Tools
                 Schema(Props(("id", Str("Rule id, like R3."))), "id"),
                 (s, a) => { s.WithdrawRule(a.Str("id") ?? ""); return new { withdrawn = true }; }),
 
+            new("try_move",
+                "What would happen to the clashes of one element, in a test, if it were moved: which open clashes disappear, which stay, which new ones appear. Nothing changes in the model. Use it before suggesting a fix, so that you only suggest moves that do not create other clashes. Distances are in millimetres along the model axes (z is up).",
+                Schema(Props(
+                    ("test", Str("Name of the test to check against.")),
+                    ("id", Num("Id of the element to move. It must be in the host model.")),
+                    ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z."))),
+                    "test", "id"),
+                (s, a) => s.TryMove(a.Str("test") ?? "", new ElementRef("", (long)(a.Number("id") ?? 0)), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0)),
+
+            new("apply_move",
+                "Moves one element of the host model. The user sees in the modelling program what the move does to the clashes and it is applied only if they agree. Call it only after try_move showed the move helps and after telling the user what you propose. Run the test again afterwards with onlyChanged.",
+                Schema(Props(
+                    ("test", Str("Name of the test to check against.")),
+                    ("id", Num("Id of the element to move.")),
+                    ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z."))),
+                    "test", "id"),
+                (s, a) => s.ApplyMove(a.Str("test") ?? "", new ElementRef("", (long)(a.Number("id") ?? 0)), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0)),
+
             new("list_geometry_parts",
                 "The parts of the geometry of the elements of the given categories: the body, the solids of each subcategory, and the solids that a yes/no family parameter shows and hides (with how many elements have it on). Each comes with element count, average volume and the exclusion that names it. Use it when clashes look unreal: families often contain geometry that is not a physical object (coverage radius of a detector, clearance or maintenance zone, light cone), usually switched by a yes/no parameter. A part much larger than the body of its elements is a strong hint. Solids switched off and light sources are never checked.",
                 Schema(Props(("categories", StrList("Category names as model_info lists them."))), "categories"),
@@ -252,6 +284,7 @@ public static class Tools
         level = c.Level(),
         volumeCm3 = Math.Round(c.VolumeCm3, 1),
         notVerified = c.Verified ? (bool?)null : true,
+        relation = c.Relation,
         a = Brief(c.A),
         b = Brief(c.B),
         note = c.Note,
@@ -262,6 +295,7 @@ public static class Tools
     {
         id = e.Id,
         category = e.Category,
+        categoryCode = e.CategoryCode,
         name = e.Name,
         system = e.System,
         sizeMm = e.SizeMm,

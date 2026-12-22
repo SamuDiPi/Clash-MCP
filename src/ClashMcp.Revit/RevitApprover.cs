@@ -67,6 +67,22 @@ public sealed class RevitApprover : IApprover
         return Ask("Escludere questa geometria dalla ricerca?", text.ToString(), "Escludi", "Respingi");
     }
 
+    public Decision ConfirmMove(ElementRef element, double dxMm, double dyMm, double dzMm, MoveOutcome outcome)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"Elemento: {element.Id}");
+        text.AppendLine($"Spostamento: x {dxMm:0.#} mm, y {dyMm:0.#} mm, z {dzMm:0.#} mm");
+        text.AppendLine();
+        text.AppendLine($"Interferenze che spariscono: {outcome.Resolved.Count}");
+        text.AppendLine($"Interferenze che restano: {outcome.Remaining}");
+        text.AppendLine($"Interferenze nuove: {outcome.Created.Count}");
+        foreach (RawClash c in outcome.Created.Take(8))
+            text.AppendLine($"  • {c.A.Label()} / {c.B.Label()}");
+        text.AppendLine();
+        text.AppendLine("Lo spostamento si può annullare con Annulla di Revit.");
+        return Ask("Spostare questo elemento?", text.ToString(), "Sposta", "Non spostare");
+    }
+
     /// <summary>Closing the dialog or pressing Cancel means "not now": nothing is decided.</summary>
     Decision Ask(string question, string details, string yes, string no) => _bridge.Run(_ =>
     {

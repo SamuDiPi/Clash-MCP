@@ -30,6 +30,25 @@ public sealed class RunSummary
     public int Groups { get; set; }
     public Dictionary<string, int> OpenBySeverity { get; set; } = new();
     public List<string>? Warnings { get; set; }
+    public bool Cancelled { get; set; }
+    /// <summary>True when only the changed elements were checked again.</summary>
+    public bool Partial { get; set; }
+    /// <summary>Overlaps by construction (connected or hosted elements) that were left out.</summary>
+    public int RelatedSkipped { get; set; }
+}
+
+/// <summary>What moving one element would do to its clashes in a test.</summary>
+public sealed class MoveOutcome
+{
+    /// <summary>Keys of the open clashes of the element that would disappear.</summary>
+    public List<string> Resolved { get; set; } = new();
+    /// <summary>Clashes the move would create.</summary>
+    public List<RawClash> Created { get; set; } = new();
+    /// <summary>Open clashes of the element that would stay.</summary>
+    public int Remaining { get; set; }
+    public List<string>? Warnings { get; set; }
+    public bool Applied { get; set; }
+    public string? UserDecision { get; set; }
 }
 
 public sealed class GroupSummary
@@ -53,6 +72,7 @@ public sealed class ClashService
     readonly object _lock = new();
     ProjectData _data = new();
     string? _path;
+    DateTime _stamp;
     RunState? _run;
 
     public Func<DateTime> Clock { get; set; } = () => DateTime.UtcNow;
@@ -62,6 +82,7 @@ public sealed class ClashService
         public string Test = "";
         public int Done, Total;
         public Task<RunSummary> Task = null!;
+        public CancellationTokenSource Cancel = new();
     }
 
     public ClashService(IModelSource source, IApprover approver)
@@ -79,23 +100,32 @@ public sealed class ClashService
             throw new InvalidOperationException($"Test '{run.Test}' is still running ({run.Done}/{run.Total}). Call run_status and wait for it.");
     }
 
-    /// <summary>Loads the register of whatever model is open now.</summary>
+    /// <summary>
+    /// Loads the register of whatever model is open now, and loads it again when another
+    /// person has written to the same file in the meantime.
+    /// </summary>
     ModelInfo Sync()
     {
         EnsureIdle();
         ModelInfo model = _source.GetModel();
         lock (_lock)
         {
-            if (!string.Equals(model.StorePath, _path, StringComparison.OrdinalIgnoreCase))
+            DateTime stamp = File.Exists(model.StorePath) ? File.GetLastWriteTimeUtc(model.StorePath) : default;
+            if (!string.Equals(model.StorePath, _path, StringComparison.OrdinalIgnoreCase) || stamp != _stamp)
             {
                 _data = JsonStore.Load(model.StorePath);
                 _path = model.StorePath;
+                _stamp = stamp;
             }
         }
         return model;
     }
 
-    void Save() => JsonStore.Save(_path!, _data);
+    void Save()
+    {
+        JsonStore.Save(_path!, _data);
+        _stamp = File.GetLastWriteTimeUtc(_path!);
+    }
 
     public object ModelStatus()
     {
@@ -110,6 +140,7 @@ public sealed class ClashService
                 levels = summary.Levels,
                 links = summary.Links,
                 categories = summary.Categories,
+                categoryCodes = summary.CategoryCodes,
                 tests = _data.Tests.Count,
                 openClashes = _data.Clashes.Count(c => c.Status != ClashStatus.Resolved),
                 openBySeverity = BySeverity(_data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active)),
@@ -137,6 +168,11 @@ public sealed class ClashService
         if (test.CategoriesA.Count == 0 || test.CategoriesB.Count == 0)
             throw new ArgumentException("The test needs at least one category on each side.");
         if (test.MinVolumeCm3 < 0) throw new ArgumentException("The tolerance cannot be negative.");
+        test.Kind = test.Kind.Trim().ToLowerInvariant();
+        if (test.Kind is not ("hard" or "clearance")) throw new ArgumentException("kind must be hard or clearance.");
+        if (test.Kind == "clearance" && test.ClearanceMm is not > 0)
+            throw new ArgumentException("A clearance test needs clearanceMm, the depth of the free space in front of the elements of side A.");
+        if (test.Kind == "hard") test.ClearanceMm = null;
         Sync();
         lock (_lock)
         {
@@ -176,20 +212,25 @@ public sealed class ClashService
     /// Starts a test and waits up to <paramref name="waitSeconds"/> for it. A search that takes
     /// longer keeps running: the summary comes back with Running set, and RunStatus gets the rest.
     /// </summary>
-    public RunSummary RunTest(string name, double waitSeconds)
+    public RunSummary RunTest(string name, double waitSeconds, bool onlyChanged = false)
     {
         Sync();
         TestDefinition test;
-        lock (_lock) test = Find(name) ?? throw new KeyNotFoundException($"No test named '{name}'.");
-        List<GeometryExclusion> exclusions;
-        lock (_lock) exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
-        var run = new RunState { Test = test.Name };
+        var run = new RunState();
+        var options = new SearchOptions { Cancel = run.Cancel.Token, OnlyChanged = onlyChanged };
+        lock (_lock)
+        {
+            test = Find(name) ?? throw new KeyNotFoundException($"No test named '{name}'.");
+            options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
+        }
+        run.Test = test.Name;
+        options.Progress = (done, total) => { run.Done = done; run.Total = total; };
         run.Task = Task.Run(() =>
         {
-            SearchResult found = _source.FindClashes(test, exclusions, (done, total) => { run.Done = done; run.Total = total; });
+            SearchResult found = _source.FindClashes(test, options);
             lock (_lock)
             {
-                RunSummary summary = Merge(test, found.Clashes);
+                RunSummary summary = Merge(test, found);
                 if (found.Warnings.Count > 0) summary.Warnings = found.Warnings;
                 Save();
                 return summary;
@@ -197,6 +238,15 @@ public sealed class ClashService
         });
         _run = run;
         return Wait(run, waitSeconds);
+    }
+
+    /// <summary>Asks the running search to stop. The register stays as it was before the run.</summary>
+    public bool CancelRun()
+    {
+        RunState? run = _run;
+        if (run is null || run.Task.IsCompleted) return false;
+        run.Cancel.Cancel();
+        return true;
     }
 
     public RunSummary RunStatus(double waitSeconds)
@@ -211,6 +261,10 @@ public sealed class ClashService
         {
             if (run.Task.Wait(TimeSpan.FromSeconds(Math.Clamp(waitSeconds, 0, 300)))) return run.Task.Result;
         }
+        catch (AggregateException e) when (e.InnerException is OperationCanceledException)
+        {
+            return new RunSummary { Test = run.Test, Cancelled = true, Done = run.Done, Total = run.Total };
+        }
         catch (AggregateException e) when (e.InnerException is not null)
         {
             throw new InvalidOperationException($"Test '{run.Test}' failed: {e.InnerException.Message}", e.InnerException);
@@ -218,18 +272,28 @@ public sealed class ClashService
         return new RunSummary { Test = run.Test, Running = true, Done = run.Done, Total = run.Total };
     }
 
+    /// <summary>The clashes of a search that a test records: above the tolerance, and not by construction.</summary>
+    static bool Counts(TestDefinition test, RawClash r, RunSummary? summary = null)
+    {
+        // An unverified clash has no trustworthy volume, so the tolerance cannot dismiss it.
+        if (r.Verified && r.VolumeCm3 < test.MinVolumeCm3) { if (summary is not null) summary.BelowTolerance++; return false; }
+        if (r.Relation is not null && !test.IncludeRelated) { if (summary is not null) summary.RelatedSkipped++; return false; }
+        return true;
+    }
+
     /// <summary>Folds the result of a run into the register, keeping what was known about each clash.</summary>
-    RunSummary Merge(TestDefinition test, IReadOnlyList<RawClash> raw)
+    RunSummary Merge(TestDefinition test, SearchResult found)
     {
         DateTime now = Clock();
-        var summary = new RunSummary { Test = test.Name };
+        var summary = new RunSummary { Test = test.Name, Partial = found.CheckedRefs is not null };
+        HashSet<string>? rechecked = found.CheckedRefs is null ? null : new HashSet<string>(found.CheckedRefs);
+        bool Rechecked(ElementInfo e) => rechecked!.Contains(e.Ref()) || rechecked.Contains(e.IdRef());
         var byKey = _data.Clashes.Where(c => c.Test == test.Name).ToDictionary(c => c.Key);
         var seen = new HashSet<string>();
 
-        foreach (RawClash r in raw)
+        foreach (RawClash r in found.Clashes)
         {
-            // An unverified clash has no trustworthy volume, so the tolerance cannot dismiss it.
-            if (r.Verified && r.VolumeCm3 < test.MinVolumeCm3) { summary.BelowTolerance++; continue; }
+            if (!Counts(test, r, summary)) continue;
             string key = Clash.MakeKey(test.Name, r.A, r.B);
             if (!seen.Add(key)) continue;
             if (byKey.TryGetValue(key, out Clash? clash))
@@ -246,11 +310,14 @@ public sealed class ClashService
             clash.A = r.A; clash.B = r.B;
             clash.VolumeCm3 = r.VolumeCm3; clash.X = r.X; clash.Y = r.Y; clash.Z = r.Z;
             clash.Verified = r.Verified;
+            clash.Relation = r.Relation;
             clash.LastSeen = now;
             if (!r.Verified) summary.Unverified++;
         }
 
-        foreach (Clash gone in byKey.Values.Where(c => !seen.Contains(c.Key) && c.Status != ClashStatus.Resolved))
+        // After a partial search, a clash between two elements that were not checked again is still there.
+        foreach (Clash gone in byKey.Values.Where(c => !seen.Contains(c.Key) && c.Status != ClashStatus.Resolved &&
+                     (rechecked is null || Rechecked(c.A) || Rechecked(c.B))))
         {
             gone.Status = ClashStatus.Resolved;
             gone.ResolvedAt = now;
@@ -534,6 +601,60 @@ public sealed class ClashService
     void Reclassify()
     {
         foreach (Clash c in _data.Clashes.Where(c => c.Status != ClashStatus.Resolved)) RuleEngine.Classify(c, _data.Rules);
+    }
+
+    // ---- moving an element ---------------------------------------------
+
+    /// <summary>What moving an element would do to its clashes in a test. Nothing changes in the model.</summary>
+    public MoveOutcome TryMove(string testName, ElementRef element, double dxMm, double dyMm, double dzMm)
+    {
+        Sync();
+        return Trial(testName, element, dxMm, dyMm, dzMm);
+    }
+
+    MoveOutcome Trial(string testName, ElementRef element, double dxMm, double dyMm, double dzMm)
+    {
+        if (dxMm == 0 && dyMm == 0 && dzMm == 0) throw new ArgumentException("The move is zero.");
+        TestDefinition test;
+        var options = new SearchOptions();
+        lock (_lock)
+        {
+            test = Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.");
+            options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
+        }
+        SearchResult after = _source.TryMove(element, dxMm, dyMm, dzMm, test, options);
+        lock (_lock)
+        {
+            bool Is(ElementInfo e) => e.Id == element.Id && string.Equals(e.Document, element.Document, StringComparison.OrdinalIgnoreCase);
+            HashSet<string> current = _data.Clashes.Where(c => c.Test == test.Name && c.Status != ClashStatus.Resolved && (Is(c.A) || Is(c.B)))
+                                           .Select(c => c.Key).ToHashSet();
+            var outcome = new MoveOutcome { Warnings = after.Warnings.Count > 0 ? after.Warnings : null };
+            var still = new HashSet<string>();
+            foreach (RawClash r in after.Clashes.Where(r => Counts(test, r)))
+            {
+                string key = Clash.MakeKey(test.Name, r.A, r.B);
+                if (current.Contains(key)) still.Add(key);
+                else outcome.Created.Add(r);
+            }
+            outcome.Remaining = still.Count;
+            outcome.Resolved = current.Where(k => !still.Contains(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            return outcome;
+        }
+    }
+
+    /// <summary>Moves an element after showing the person at the model what the move does to its clashes.</summary>
+    public MoveOutcome ApplyMove(string testName, ElementRef element, double dxMm, double dyMm, double dzMm)
+    {
+        Sync();
+        MoveOutcome outcome = Trial(testName, element, dxMm, dyMm, dzMm);
+        Decision decision = _approver.ConfirmMove(element, dxMm, dyMm, dzMm, outcome);
+        outcome.UserDecision = decision.ToString();
+        if (decision == Decision.Approved)
+        {
+            _source.Move(element, dxMm, dyMm, dzMm);
+            outcome.Applied = true;
+        }
+        return outcome;
     }
 
     // ---- non-physical geometry -----------------------------------------

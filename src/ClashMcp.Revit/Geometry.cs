@@ -23,6 +23,8 @@ public readonly record struct Box(double MinX, double MinY, double MinZ, double 
 
     public Box Add(XYZ p) => Union(new Box(p.X, p.Y, p.Z, p.X, p.Y, p.Z));
 
+    public Box Grow(double by) => IsEmpty ? this : new(MinX - by, MinY - by, MinZ - by, MaxX + by, MaxY + by, MaxZ + by);
+
     /// <summary>The middle of the volume the two boxes share.</summary>
     public XYZ SharedCentre(Box o) => new(
         (Math.Max(MinX, o.MinX) + Math.Min(MaxX, o.MaxX)) / 2,
@@ -48,31 +50,35 @@ public sealed record PartSolid(Solid Solid, string? Part, Box Box, double Volume
 public static class Solids
 {
     /// <summary>Below this a solid is numerical dust: about a cubic millimetre, in cubic feet.</summary>
-    const double Dust = 4e-8;
+    public const double Dust = 4e-8;
+
+    /// <summary>The name of the part a clearance zone is reported as.</summary>
+    public const string ClearancePart = "clearance";
 
     /// <summary>
     /// The solids of an element that are present in the model now. Solids hidden by a visibility
     /// parameter are not returned by Revit with these options, and light sources are dropped here.
+    /// <paramref name="switches"/>, when given, recognises the solids a yes/no parameter shows and hides.
     /// </summary>
-    public static List<PartSolid> Of(ModelPart model, Element element)
+    public static List<PartSolid> Of(ModelPart model, Element element, FamilySwitches? switches = null)
     {
         var solids = new List<PartSolid>();
         using var options = new Options { DetailLevel = ViewDetailLevel.Fine, IncludeNonVisibleObjects = false, ComputeReferences = false };
         GeometryElement? geometry;
         try { geometry = element.get_Geometry(options); }
         catch (Autodesk.Revit.Exceptions.ApplicationException) { return solids; }
-        if (geometry is not null) Collect(geometry, model, element, solids);
+        if (geometry is not null) Collect(geometry, model, element, switches, solids);
         return solids;
     }
 
-    static void Collect(GeometryElement geometry, ModelPart model, Element element, List<PartSolid> into)
+    static void Collect(GeometryElement geometry, ModelPart model, Element element, FamilySwitches? switches, List<PartSolid> into)
     {
         foreach (GeometryObject o in geometry)
         {
             if (o is GeometryInstance instance)
             {
                 GeometryElement? inner = instance.GetInstanceGeometry();
-                if (inner is not null) Collect(inner, model, element, into);
+                if (inner is not null) Collect(inner, model, element, switches, into);
                 continue;
             }
             if (o is not Solid solid) continue;
@@ -81,6 +87,8 @@ public static class Solids
                 if (solid.Faces.Size == 0 || solid.Volume < Dust) continue;
                 string? part = PartOf(model.Doc, element, solid, out bool lightSource);
                 if (lightSource) continue;
+                string? parameter = switches?.ParameterOf(model.Doc, element, solid);
+                if (parameter is not null) part = ClashMcp.Core.RuleEngine.ParamPrefix + parameter;
                 Solid placed = model.ToHost.IsIdentity ? solid : SolidUtils.CreateTransformed(solid, model.ToHost);
                 into.Add(new PartSolid(placed, part, Box.Of(placed.GetBoundingBox(), null), placed.Volume));
             }
@@ -103,6 +111,53 @@ public static class Solids
         if (category.Parent is null) return null;
         if (element.Category is not null && category.Id == element.Category.Id) return null;
         return category.Name;
+    }
+
+    /// <summary>
+    /// The free space that must stay in front of an element: a box as wide and as tall as the body,
+    /// starting at its front face and <paramref name="depth"/> feet deep, in the direction the
+    /// element faces. Null when the element has no horizontal facing direction.
+    /// </summary>
+    public static PartSolid? ClearanceZone(ModelPart model, Element element, IReadOnlyList<PartSolid> body, double depth)
+    {
+        if (element is not FamilyInstance instance || body.Count == 0) return null;
+        try
+        {
+            XYZ facing = model.ToHost.OfVector(instance.FacingOrientation);
+            XYZ up = XYZ.BasisZ;
+            if (Math.Abs(facing.DotProduct(up)) > 0.01) return null; // faces up or down: no "front" on the floor plan
+            facing = new XYZ(facing.X, facing.Y, 0).Normalize();
+            XYZ side = up.CrossProduct(facing);
+
+            double minF = double.MaxValue, maxF = double.MinValue, minS = double.MaxValue, maxS = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            foreach (PartSolid s in body.Where(s => s.Part is null))
+            {
+                foreach (Edge edge in s.Solid.Edges)
+                {
+                    foreach (XYZ p in edge.Tessellate())
+                    {
+                        double f = p.DotProduct(facing), d = p.DotProduct(side);
+                        minF = Math.Min(minF, f); maxF = Math.Max(maxF, f);
+                        minS = Math.Min(minS, d); maxS = Math.Max(maxS, d);
+                        minZ = Math.Min(minZ, p.Z); maxZ = Math.Max(maxZ, p.Z);
+                    }
+                }
+            }
+            if (maxF < minF || maxS - minS < 1e-6 || maxZ - minZ < 1e-6) return null;
+
+            XYZ At(double s, double z) => facing.Multiply(maxF).Add(side.Multiply(s)).Add(up.Multiply(z));
+            XYZ a = At(minS, minZ), b = At(maxS, minZ), c = At(maxS, maxZ), d2 = At(minS, maxZ);
+            CurveLoop face = CurveLoop.Create(new List<Curve>
+            {
+                Line.CreateBound(a, b), Line.CreateBound(b, c), Line.CreateBound(c, d2), Line.CreateBound(d2, a),
+            });
+            Solid zone = GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { face }, facing, depth);
+            return new PartSolid(zone, ClearancePart, Box.Of(zone.GetBoundingBox(), null), zone.Volume);
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            return null;
+        }
     }
 
     public sealed record Hit(double Volume, XYZ Point, string? PartA, string? PartB, bool Verified);

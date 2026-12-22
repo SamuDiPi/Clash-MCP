@@ -43,13 +43,33 @@ Al primo avvio Revit chiede se caricare il componente, e nella scheda dei compon
 
 Chi preferisce la riga di comando può usare `dotnet build src/ClashMcp.Revit -p:Deploy=true` per il solo componente.
 
+## Autoprova
+
+Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocchi lontano dal modello, li cerca, confronta il risultato con quello che la geometria impone (cinque interferenze di volume noto, un contatto che non deve contare) e annulla tutto. Dice se la ricerca funziona su quel computer, senza modificare il modello. Conviene lanciarla in un progetto piccolo, perché controlla anche i modelli generici già presenti.
+
+## Cosa sa fare la ricerca
+
+- **Si può interrompere**: l'assistente ha uno strumento per fermare il test in corso, e il registro resta com'era.
+- **Rilancio parziale**: dopo una modifica si possono ricontrollare solo gli elementi cambiati dall'ultimo lancio completo nella stessa sessione di Revit.
+- **Elementi collegati tra loro**: un tubo e il suo raccordo, o un apparecchio e il controsoffitto che lo ospita, si compenetrano per costruzione. Vengono riconosciuti e lasciati fuori, a meno che il test li chieda.
+- **Spazio libero**: un test di tipo `clearance` controlla che davanti a ogni elemento del lato A (un quadro da aprire) resti libero uno spazio della profondità indicata. La profondità la dà chi imposta il test: il programma non ne propone una.
+- **Spostamento provato**: l'assistente può chiedere cosa succederebbe spostando un elemento. Lo spostamento viene fatto e annullato, e si vede quali interferenze spariscono e quali nascono. Quello vero avviene solo dopo la conferma in Revit.
+- **Categorie indipendenti dalla lingua**: ogni categoria ha anche il suo codice interno (per esempio `OST_PipeCurves`). Test e regole scritti con il codice valgono su un Revit in qualsiasi lingua.
+- **Registro comune**: per un modello condiviso il registro sta accanto al modello centrale, e viene riletto quando un'altra persona lo ha modificato.
+- **Identificativo IFC**: ogni elemento porta l'identificativo che avrà in un'esportazione IFC, così un altro programma ritrova gli elementi di un file BCF.
+
 ## Limiti noti del componente
 
-- Durante una ricerca Revit resta bloccato e non si può interrompere: conviene tenere i test stretti.
-- Le esclusioni per parametro sì/no spengono il parametro dentro una transazione che viene sempre annullata. Nei modelli condivisi e in quelli di sola lettura non vengono applicate, e la ricerca lo segnala. Nei modelli collegati valgono solo dove il parametro è già spento.
-- Dopo l'approvazione di un'esclusione per parametro, le interferenze già registrate su quei solidi risultano "risolte" al lancio successivo invece di essere tolte.
+- Niente di quanto sopra è stato provato in Revit.
+- Durante una ricerca Revit resta bloccato. La si può fermare solo dall'assistente, non da Revit.
+- **Esclusioni per parametro sì/no.** In un modello non condiviso il parametro viene spento dentro una transazione sempre annullata: è il modo esatto. In un modello condiviso o di sola lettura, e nei modelli collegati, il componente apre la famiglia in memoria e riconosce i solidi comandati dal parametro per posizione e volume. Un solido la cui misura dipende da parametri di istanza può non essere riconosciuto, e allora viene controllato come gli altri. La ricerca dice sempre quale dei due modi ha usato.
+- Dopo l'approvazione di un'esclusione per parametro, le interferenze già registrate su quei solidi possono risultare "risolte" al lancio successivo invece di essere tolte.
+- Lo spostamento provato non è disponibile nei modelli condivisi, perché anche una modifica annullata prenderebbe in prestito l'elemento dal modello centrale.
+- Il rilancio parziale non vede le modifiche dentro i modelli collegati, e dopo il riavvio di Revit il primo lancio è completo.
+- Se due persone scrivono il registro nello stesso istante, vale l'ultima scrittura.
 - Con due sessioni di Revit aperte insieme, l'assistente si collega a una delle due senza poter scegliere.
 - Gli elementi dei modelli collegati vengono inquadrati nella vista ma non selezionati.
+- Lo spazio libero è misurato solo davanti a istanze di famiglia con un fronte orizzontale.
 
 ## Come è fatto
 

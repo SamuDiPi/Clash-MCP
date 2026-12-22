@@ -13,12 +13,14 @@ public sealed class App : IExternalApplication
     internal static RevitBridge? Bridge;
     internal static string PipeName = Pipe.DefaultName;
     static CancellationTokenSource? _stop;
+    static readonly ChangeTracker Tracker = new();
 
     public Result OnStartup(UIControlledApplication application)
     {
         Bridge = new RevitBridge();
-        Service = new ClashService(new RevitModelSource(Bridge), new RevitApprover(Bridge, Environment.UserName));
+        Service = new ClashService(new RevitModelSource(Bridge, Tracker), new RevitApprover(Bridge, Environment.UserName));
         PipeName = Environment.GetEnvironmentVariable("CLASH_MCP_PIPE") ?? Pipe.DefaultName;
+        application.ControlledApplication.DocumentChanged += Tracker.OnDocumentChanged;
         _stop = new CancellationTokenSource();
         ClashService service = Service;
         CancellationToken stop = _stop.Token;
@@ -30,11 +32,16 @@ public sealed class App : IExternalApplication
             ToolTip = "Stato del registro delle interferenze di questo modello.",
         };
         panel.AddItem(button);
+        panel.AddItem(new PushButtonData("ClashMcpSelfTest", "Autoprova", typeof(App).Assembly.Location, typeof(SelfTestCommand).FullName)
+        {
+            ToolTip = "Controlla su questo computer che la ricerca delle interferenze funzioni. Non modifica il modello.",
+        });
         return Result.Succeeded;
     }
 
     public Result OnShutdown(UIControlledApplication application)
     {
+        application.ControlledApplication.DocumentChanged -= Tracker.OnDocumentChanged;
         _stop?.Cancel();
         return Result.Succeeded;
     }

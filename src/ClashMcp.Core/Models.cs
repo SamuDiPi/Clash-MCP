@@ -12,6 +12,11 @@ public sealed class ElementInfo
     /// <summary>Empty for the host model, otherwise the name of the linked model.</summary>
     public string Document { get; set; } = "";
     public string Category { get; set; } = "";
+    /// <summary>
+    /// The name of the category that does not change with the language of the program,
+    /// like OST_PipeCurves. Rules written on it work on any installation.
+    /// </summary>
+    public string? CategoryCode { get; set; }
     public string Name { get; set; } = "";
     public string? Level { get; set; }
     public string? System { get; set; }
@@ -27,6 +32,9 @@ public sealed class ElementInfo
 
     /// <summary>Stable identity of the element inside the project.</summary>
     public string Ref() => Document + "|" + (UniqueId.Length > 0 ? UniqueId : Id.ToString());
+
+    /// <summary>Identity by element id, for when the unique id is no longer known (a deleted element).</summary>
+    public string IdRef() => Document + "#" + Id;
 
     public string Label() => $"{Category} {Name} [{Id}]".Replace("  ", " ");
 }
@@ -45,6 +53,11 @@ public sealed class RawClash
     public double Z { get; set; }
     /// <summary>False when the exact check failed and only the bounding boxes overlap.</summary>
     public bool Verified { get; set; } = true;
+    /// <summary>
+    /// Set when the two elements overlap by construction: "connected" (a pipe and its fitting)
+    /// or "hosted" (a device and the ceiling it is mounted in). Left out unless the test asks for them.
+    /// </summary>
+    public string? Relation { get; set; }
 }
 
 public enum ClashStatus { New, Active, Resolved, Approved }
@@ -62,6 +75,7 @@ public sealed class Clash
     public double Y { get; set; }
     public double Z { get; set; }
     public bool Verified { get; set; } = true;
+    public string? Relation { get; set; }
     public ClashStatus Status { get; set; }
     public Severity Severity { get; set; }
     /// <summary>The approved rule that set the severity, if any.</summary>
@@ -96,6 +110,15 @@ public sealed class TestDefinition
     /// <summary>Overlaps smaller than this are dropped as contact noise.</summary>
     public double MinVolumeCm3 { get; set; } = 1.0;
     public bool IncludeLinks { get; set; } = true;
+    /// <summary>
+    /// "hard": the solids of A against the solids of B. "clearance": the free space that must
+    /// stay in front of each element of A (a panel that has to be opened) against the solids of B.
+    /// </summary>
+    public string Kind { get; set; } = "hard";
+    /// <summary>For a clearance test: depth of the free space in front of the element.</summary>
+    public double? ClearanceMm { get; set; }
+    /// <summary>Also record elements that overlap by construction (connected or hosted).</summary>
+    public bool IncludeRelated { get; set; }
     public DateTime? LastRun { get; set; }
 }
 
@@ -226,4 +249,42 @@ public sealed class ModelSummary
     public List<string> Links { get; set; } = new();
     /// <summary>Category name and number of elements, host and links together.</summary>
     public Dictionary<string, int> Categories { get; set; } = new();
+    /// <summary>Category name and its language-independent code.</summary>
+    public Dictionary<string, string> CategoryCodes { get; set; } = new();
+}
+
+/// <summary>The identifier other programs use to find an element exchanged through IFC and BCF.</summary>
+public static class IfcGuid
+{
+    const string Digits = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$";
+
+    /// <summary>The 22-character IFC form of a GUID.</summary>
+    public static string FromGuid(Guid guid)
+    {
+        byte[] b = guid.ToByteArray();
+        uint data1 = BitConverter.ToUInt32(b, 0);
+        uint data2 = BitConverter.ToUInt16(b, 4), data3 = BitConverter.ToUInt16(b, 6);
+        uint[] parts =
+        {
+            data1 >> 24,
+            data1 & 0xFFFFFF,
+            (data2 << 8) | (data3 >> 8),
+            ((data3 & 0xFF) << 16) | ((uint)b[8] << 8) | b[9],
+            ((uint)b[10] << 16) | ((uint)b[11] << 8) | b[12],
+            ((uint)b[13] << 16) | ((uint)b[14] << 8) | b[15],
+        };
+        var text = new char[22];
+        int at = 0;
+        for (int i = 0; i < parts.Length; i++)
+        {
+            int length = i == 0 ? 2 : 4;
+            for (int k = length - 1; k >= 0; k--)
+            {
+                text[at + k] = Digits[(int)(parts[i] % 64)];
+                parts[i] /= 64;
+            }
+            at += length;
+        }
+        return new string(text);
+    }
 }

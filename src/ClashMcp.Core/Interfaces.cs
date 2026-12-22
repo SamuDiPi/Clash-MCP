@@ -19,12 +19,22 @@ public interface IModelSource
     IReadOnlyList<GeometryPart> DescribeGeometry(IReadOnlyList<string> categories);
 
     /// <summary>
-    /// Runs the geometric search of a test. May take minutes; reports (done, total).
+    /// Runs the geometric search of a test. May take minutes.
     /// Solids covered by an exclusion are left out on both sides, also when the parameter that
     /// switches them is on in the model; solids switched off are never checked. Each element of a clash
     /// carries the part that clashes, preferring the body when several parts do.
+    /// Throws OperationCanceledException when the options ask to stop.
     /// </summary>
-    SearchResult FindClashes(TestDefinition test, IReadOnlyList<GeometryExclusion> exclusions, Action<int, int> progress);
+    SearchResult FindClashes(TestDefinition test, SearchOptions options);
+
+    /// <summary>
+    /// What the element would clash with, in this test, if it were moved by the given distance.
+    /// Nothing is changed in the model.
+    /// </summary>
+    SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options);
+
+    /// <summary>Moves the element in the model.</summary>
+    void Move(ElementRef element, double dxMm, double dyMm, double dzMm);
 
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>
     ElementInfo? GetElement(ElementRef element);
@@ -33,10 +43,25 @@ public interface IModelSource
     void Show(IReadOnlyList<ElementRef> elements, bool sectionBox);
 }
 
+public sealed class SearchOptions
+{
+    public IReadOnlyList<GeometryExclusion> Exclusions { get; set; } = Array.Empty<GeometryExclusion>();
+    /// <summary>Called with (done, total) while the search goes on.</summary>
+    public Action<int, int> Progress { get; set; } = (_, _) => { };
+    public CancellationToken Cancel { get; set; }
+    /// <summary>Check only the pairs with an element changed since the last full search of this test, when the source knows them.</summary>
+    public bool OnlyChanged { get; set; }
+}
+
 /// <summary>What a search found, and what it could not do.</summary>
 public sealed class SearchResult
 {
     public List<RawClash> Clashes { get; set; } = new();
+    /// <summary>
+    /// Null when every pair of the test was checked. Otherwise the refs (ElementInfo.Ref or IdRef) of the
+    /// elements that were checked again: only clashes with one of them can be told resolved.
+    /// </summary>
+    public List<string>? CheckedRefs { get; set; }
     /// <summary>Things the user must know about this run, like an exclusion that could not be applied.</summary>
     public List<string> Warnings { get; set; } = new();
 }
@@ -54,4 +79,5 @@ public interface IApprover
     Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note);
     /// <param name="openClashes">Open clashes that exist only because of this geometry and would be removed.</param>
     Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);
+    Decision ConfirmMove(ElementRef element, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
 }
