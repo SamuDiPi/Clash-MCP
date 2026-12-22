@@ -17,6 +17,8 @@ sealed class FakeSource : IModelSource
     /// <summary>When set, a search asked with OnlyChanged checks only these elements.</summary>
     public List<string>? Changed;
     public List<RawClash> AfterMove = new();
+    /// <summary>What a workshared model would say about the element to move.</summary>
+    public EditStatus Edit = new();
     public (ElementRef Element, double X, double Y, double Z)? Moved;
     public bool Open = true;
     public int DelayMs;
@@ -65,6 +67,8 @@ sealed class FakeSource : IModelSource
 
     public SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options) =>
         new() { Clashes = AfterMove.Where(c => !Excluded(c, options.Exclusions)).ToList() };
+
+    public EditStatus EditState(ElementRef element) => Edit;
 
     public void Move(ElementRef element, double dxMm, double dyMm, double dzMm) => Moved = (element, dxMm, dyMm, dzMm);
 

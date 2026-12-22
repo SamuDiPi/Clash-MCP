@@ -157,12 +157,21 @@ public sealed class RevitModelSource : IModelSource
             System = Text(e, BuiltInParameter.RBS_SYSTEM_NAME_PARAM)
                      ?? e.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsValueString()
                      ?? e.get_Parameter(BuiltInParameter.RBS_DUCT_SYSTEM_TYPE_PARAM)?.AsValueString(),
+            Workset = WorksetName(doc, e),
             SizeMm = SizeMm(e),
             IfcGuid = IfcGuidOf(doc, e),
         };
         AddParameters(info.Params, e, allParameters);
         if (type is not null) AddParameters(info.Params, type, allParameters);
         return info;
+    }
+
+    /// <summary>The workset of the element, or null when its model is not workshared.</summary>
+    static string? WorksetName(Document doc, Element e)
+    {
+        if (!doc.IsWorkshared) return null;
+        try { return doc.GetWorksetTable().GetWorkset(e.WorksetId)?.Name; }
+        catch (Autodesk.Revit.Exceptions.ApplicationException) { return null; }
     }
 
     /// <summary>The identifier the element has, or will have, in an IFC export of its model.</summary>
@@ -177,7 +186,7 @@ public sealed class RevitModelSource : IModelSource
     static ElementInfo WithPart(ElementInfo info, string? part) => new()
     {
         Id = info.Id, UniqueId = info.UniqueId, IfcGuid = info.IfcGuid, Document = info.Document, Category = info.Category,
-        CategoryCode = info.CategoryCode, Name = info.Name, Level = info.Level, System = info.System, SizeMm = info.SizeMm,
+        CategoryCode = info.CategoryCode, Name = info.Name, Level = info.Level, System = info.System, Workset = info.Workset, SizeMm = info.SizeMm,
         Part = part, Params = info.Params,
     };
 
@@ -540,17 +549,21 @@ public sealed class RevitModelSource : IModelSource
     {
         Document doc = ActiveDoc(app);
         Element e = HostElement(doc, element);
-        if (doc.IsWorkshared)
-            throw new InvalidOperationException("A move cannot be tried in a workshared model yet: even a change that is undone would borrow the element from the central model.");
         var run = new Run { Doc = doc, Parts = Parts(doc, test.IncludeLinks), Test = test, Options = options };
         if (!InNames(e.Category, run.AllNames)) throw new ArgumentException("The element is not in the categories of this test.");
+        XYZ by = FeetVector(dxMm, dyMm, dzMm);
+        PrepareSwitches(run); // opens families: must come before any transaction
+
+        // In a workshared model even a change that is undone may leave the element borrowed from the
+        // central model: there the move is tried on a copy of the geometry and the model is not touched.
+        if (doc.IsWorkshared) return TryMoveOnCopy(run, element, by);
 
         using var transaction = new Transaction(doc, "Clash-MCP: prova di spostamento");
         try
         {
             transaction.Start();
             SwitchOff(run, transaction);
-            ElementTransformUtils.MoveElement(doc, e.Id, FeetVector(dxMm, dyMm, dzMm));
+            ElementTransformUtils.MoveElement(doc, e.Id, by);
             doc.Regenerate();
             Pairs(run, Items(run, run.NamesA, run.IsClearance), Items(run, run.NamesB, false), item => item.Model.IsHost && item.Id == element.Id);
         }
@@ -561,15 +574,79 @@ public sealed class RevitModelSource : IModelSource
         return run.Result;
     });
 
+    /// <summary>
+    /// The clashes the element would have if its solids were shifted, computed without changing the
+    /// model. Elements that would move along with it (hosted on it, connected to it) stay where they are.
+    /// </summary>
+    static SearchResult TryMoveOnCopy(Run run, ElementRef element, XYZ by)
+    {
+        List<Item> a = Items(run, run.NamesA, run.IsClearance);
+        List<Item> b = Items(run, run.NamesB, false);
+        Transform shift = Transform.CreateTranslation(by);
+        foreach (Item item in a.Concat(b).Where(i => i.Model.IsHost && i.Id == element.Id).Distinct().ToList())
+        {
+            item.Solids = SolidsOf(run, item)
+                .Select(s => new PartSolid(SolidUtils.CreateTransformed(s.Solid, shift), s.Part, s.Box.Shift(by.X, by.Y, by.Z), s.Volume))
+                .ToList();
+            item.Rough = item.Rough.Shift(by.X, by.Y, by.Z);
+        }
+        Pairs(run, a, b, item => item.Model.IsHost && item.Id == element.Id);
+        run.Result.Warnings.Add("The model is workshared: the move was computed on a copy of the element's geometry, so that nothing is borrowed from the central model. Elements that would move along with it, hosted on it or connected to it, were not considered.");
+        return run.Result;
+    }
+
+    public EditStatus EditState(ElementRef element) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        Element e = HostElement(doc, element);
+        var status = new EditStatus { Shared = doc.IsWorkshared };
+        if (!status.Shared) return status;
+        status.Workset = WorksetName(doc, e);
+        try
+        {
+            // Read from what the local copy knows: nothing is asked to, or taken from, the central model.
+            CheckoutStatus checkout = WorksharingUtils.GetCheckoutStatus(doc, e.Id, out string owner);
+            status.BorrowedByMe = checkout == CheckoutStatus.OwnedByCurrentUser;
+            if (checkout == CheckoutStatus.OwnedByOtherUser) status.BorrowedBy = string.IsNullOrEmpty(owner) ? "another user" : owner;
+            ModelUpdatesStatus updates = WorksharingUtils.GetModelUpdatesStatus(doc, e.Id);
+            status.OutOfDate = updates is ModelUpdatesStatus.UpdatedInCentral or ModelUpdatesStatus.DeletedInCentral;
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException e2)
+        {
+            Log.Error("lettura dello stato di condivisione", e2);
+        }
+        return status;
+    });
+
     public void Move(ElementRef element, double dxMm, double dyMm, double dzMm) => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
         Element e = HostElement(doc, element);
+        if (doc.IsWorkshared)
+        {
+            // Asks the central model for the element, in the name of the person at the model. What the
+            // local copy knew may be old: only this answer says whether the element is really free.
+            ICollection<ElementId> borrowed;
+            try
+            {
+                borrowed = WorksharingUtils.CheckoutElements(doc, new List<ElementId> { e.Id });
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException e2)
+            {
+                Log.Error("prestito dell'elemento", e2);
+                throw new InvalidOperationException("The element could not be borrowed from the central model: " + e2.Message);
+            }
+            if (!borrowed.Any(id => id == e.Id))
+                throw new InvalidOperationException("The element could not be borrowed from the central model: another user holds it or its workset. Nothing was moved.");
+            Log.Write($"elemento {e.Id.Value} preso in prestito dal modello centrale per uno spostamento");
+        }
         using var transaction = new Transaction(doc, "Clash-MCP: spostamento");
         transaction.Start();
         ElementTransformUtils.MoveElement(doc, e.Id, FeetVector(dxMm, dyMm, dzMm));
         if (transaction.Commit() != TransactionStatus.Committed)
-            throw new InvalidOperationException("Revit did not accept the move.");
+            throw new InvalidOperationException(doc.IsWorkshared
+                ? "Revit did not accept the move. In a workshared model this happens when the move would also change elements that another user holds. The element stays borrowed by the user until they synchronise."
+                : "Revit did not accept the move.");
     });
 
     // ---- geometry parts --------------------------------------------------

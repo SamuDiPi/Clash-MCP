@@ -20,6 +20,8 @@ public sealed class ElementInfo
     public string Name { get; set; } = "";
     public string? Level { get; set; }
     public string? System { get; set; }
+    /// <summary>The workset the element is in, in a workshared model. Studios usually keep one per discipline.</summary>
+    public string? Workset { get; set; }
     /// <summary>Diameter, or the largest side of the cross-section.</summary>
     public double? SizeMm { get; set; }
     /// <summary>
@@ -40,6 +42,34 @@ public sealed class ElementInfo
 }
 
 public sealed record ElementRef(string Document, long Id);
+
+/// <summary>
+/// Whether an element can be changed now. In a workshared model changing an element borrows it
+/// from the central model in the name of the person who changes it, until they synchronise.
+/// </summary>
+public sealed class EditStatus
+{
+    /// <summary>True when the model is workshared. When false nothing else matters.</summary>
+    public bool Shared { get; set; }
+    public string? Workset { get; set; }
+    /// <summary>The other person who holds the element or its workset. Null when nobody else does.</summary>
+    public string? BorrowedBy { get; set; }
+    /// <summary>True when the person at the model already holds the element: changing it borrows nothing new.</summary>
+    public bool BorrowedByMe { get; set; }
+    /// <summary>True when the central model has a newer version of the element, or no longer has it.</summary>
+    public bool OutOfDate { get; set; }
+
+    /// <summary>Why the element cannot be changed now, or null when it can.</summary>
+    public string? Blocked()
+    {
+        if (!Shared) return null;
+        if (BorrowedBy is not null)
+            return $"The element is held by {BorrowedBy} in the central model{(Workset is null ? "" : $" (workset '{Workset}')")}: it cannot be changed until they synchronise and release it. Tell the user who holds it.";
+        if (OutOfDate)
+            return "The central model has a newer version of this element: the user must synchronise with central before it can be changed.";
+        return null;
+    }
+}
 
 /// <summary>One intersection as the geometry engine reports it, before the register sees it.</summary>
 public sealed class RawClash

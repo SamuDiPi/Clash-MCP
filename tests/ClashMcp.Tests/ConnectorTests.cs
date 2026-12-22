@@ -343,6 +343,67 @@ public class ConnectorTests
         await host;
     }
 
+    // ---- workshared models ---------------------------------------------
+
+    [Fact]
+    public void In_a_workshared_model_a_move_respects_who_holds_the_element()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo pipe = El(1, "Pipes"), beam = El(2, "Structural Framing");
+        pipe.Workset = "Meccanico";
+        beam.Workset = "Strutture";
+        source.Next = new() { Raw(pipe, beam) };
+        service.RunTest("pipes-beams", 10);
+        var move = new ElementRef("", 1);
+
+        // A model that is not workshared says nothing about worksets.
+        Assert.Null(service.TryMove("pipes-beams", move, 100, 0, 0).Edit);
+
+        // Held by someone else: the trial still answers and says who, the real move is refused before asking anybody.
+        source.Edit = new EditStatus { Shared = true, Workset = "Meccanico", BorrowedBy = "maria" };
+        MoveOutcome trial = service.TryMove("pipes-beams", move, 100, 0, 0);
+        Assert.Equal(("Meccanico", "maria"), (trial.Edit!.Workset, trial.Edit.BorrowedBy));
+        Assert.Single(trial.Resolved);
+        InvalidOperationException held = Assert.Throws<InvalidOperationException>(() => service.ApplyMove("pipes-beams", move, 100, 0, 0));
+        Assert.Contains("maria", held.Message);
+        Assert.Equal(0, approver.Asked);
+        Assert.Null(source.Moved);
+
+        // Central is ahead: synchronise first.
+        source.Edit = new EditStatus { Shared = true, Workset = "Meccanico", OutOfDate = true };
+        Assert.Contains("synchronise", Assert.Throws<InvalidOperationException>(() => service.ApplyMove("pipes-beams", move, 100, 0, 0)).Message);
+        Assert.Equal(0, approver.Asked);
+
+        // Free: the person is asked, knowing the element will be borrowed, and then it moves.
+        source.Edit = new EditStatus { Shared = true, Workset = "Meccanico" };
+        MoveOutcome applied = service.ApplyMove("pipes-beams", move, 100, 0, 0);
+        Assert.True(applied.Applied);
+        Assert.Equal(1, approver.Asked);
+        Assert.Equal("Meccanico", approver.LastMove!.Edit!.Workset);
+        Assert.NotNull(source.Moved);
+    }
+
+    [Fact]
+    public void Worksets_can_group_clashes_and_drive_rules()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo pipe = El(1, "Pipes"), beam = El(2, "Structural Framing"), other = El(3, "Pipes");
+        pipe.Workset = "Meccanico";
+        beam.Workset = "Strutture";
+        source.Next = new() { Raw(pipe, beam), Raw(other, El(4, "Structural Framing")) };
+        service.RunTest("pipes-beams", 10);
+
+        List<GroupSummary> groups = service.Groups(new ClashFilter(), "workset");
+        Assert.Contains(groups, g => g.Key == "Meccanico / Strutture" && g.Count == 1);
+        Assert.Contains(groups, g => g.Key == "(no workset) / (no workset)");
+
+        (Rule rule, RulePreview preview) = service.ProposeRule(Rule(Severity.Major, If("workset", "eq", "Strutture", "b")), "assistant");
+        Assert.Equal(1, preview.Matches);
+        service.RequestRuleApproval(rule.Id);
+        Assert.Equal(1, approver.Asked);
+        Assert.Single(service.Query(new ClashFilter { Severities = new() { Severity.Major } }));
+    }
+
     // ---- repair at a distance ------------------------------------------
 
     [Fact]

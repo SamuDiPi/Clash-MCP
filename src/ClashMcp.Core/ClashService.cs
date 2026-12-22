@@ -50,6 +50,8 @@ public sealed class MoveOutcome
     public List<string>? Warnings { get; set; }
     public bool Applied { get; set; }
     public string? UserDecision { get; set; }
+    /// <summary>Set in a workshared model: the workset of the element and who holds it.</summary>
+    public EditStatus? Edit { get; set; }
 }
 
 /// <summary>What changed in the register from a moment on.</summary>
@@ -532,11 +534,12 @@ public sealed class ClashService
             {
                 "element" => c => (c.Group, (GroupId(c.A) == c.Group ? c.A : c.B).Label()),
                 "system" => c => Pair(c.A.System ?? "(no system)", c.B.System ?? "(no system)"),
+                "workset" => c => Pair(c.A.Workset ?? "(no workset)", c.B.Workset ?? "(no workset)"),
                 "level" => c => Same(c.Level() ?? "(no level)"),
                 "rule" => c => Same(c.RuleId ?? "(no rule)"),
                 "severity" => c => Same(c.Severity.ToString()),
                 "categories" => c => Pair(c.A.Category, c.B.Category),
-                _ => throw new ArgumentException("by must be element, system, level, rule, severity or categories."),
+                _ => throw new ArgumentException("by must be element, system, workset, level, rule, severity or categories."),
             };
             return Select(filter).GroupBy(c => keyOf(c).Key).Select(g => new GroupSummary
             {
@@ -838,12 +841,13 @@ public sealed class ClashService
             options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
         }
         SearchResult after = _source.TryMove(element, dxMm, dyMm, dzMm, test, options);
+        EditStatus edit = _source.EditState(element);
         lock (_lock)
         {
             bool Is(ElementInfo e) => e.Id == element.Id && string.Equals(e.Document, element.Document, StringComparison.OrdinalIgnoreCase);
             HashSet<string> current = _data.Clashes.Where(c => c.Test == test.Name && c.Status != ClashStatus.Resolved && (Is(c.A) || Is(c.B)))
                                            .Select(c => c.Key).ToHashSet();
-            var outcome = new MoveOutcome { Warnings = after.Warnings.Count > 0 ? after.Warnings : null };
+            var outcome = new MoveOutcome { Warnings = after.Warnings.Count > 0 ? after.Warnings : null, Edit = edit.Shared ? edit : null };
             var still = new HashSet<string>();
             foreach (RawClash r in after.Clashes.Where(r => Counts(test, r)))
             {
@@ -862,6 +866,8 @@ public sealed class ClashService
     {
         Sync();
         MoveOutcome outcome = Trial(testName, element, dxMm, dyMm, dzMm);
+        // Someone else holds the element, or central is ahead: there is nothing to ask the person yet.
+        if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
         Decision decision = _approver.ConfirmMove(element, dxMm, dyMm, dzMm, outcome);
         outcome.UserDecision = decision.ToString();
         if (decision == Decision.Approved)

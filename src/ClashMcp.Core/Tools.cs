@@ -92,7 +92,7 @@ public static class Tools
             ["type"] = "object",
             ["properties"] = Props(
                 ("side", Str("a, b or any (default). Conditions on a and b must hold for the two different elements, in either order.")),
-                ("field", Str("category, categoryCode (language-independent, prefer it), name, level, system, sizeMm, document, part (param:<name> or subcategory of the clashing solid, missing for the body), param:<parameter name> for an element; volumeCm3, verified, clashLevel, relation for the clash.")),
+                ("field", Str("category, categoryCode (language-independent, prefer it), name, level, system, workset (workshared models only), sizeMm, document, part (param:<name> or subcategory of the clashing solid, missing for the body), param:<parameter name> for an element; volumeCm3, verified, clashLevel, relation for the clash.")),
                 ("op", Str("eq, neq, contains, in (values separated by ;), lt, lte, gt, gte, exists, missing. Missing data satisfies only 'missing'.")),
                 ("value", Str("The value to compare with. Not needed for exists and missing."))),
             ["required"] = new JsonArray("field", "op"),
@@ -180,7 +180,7 @@ public static class Tools
 
             new("list_groups",
                 "Clashes grouped, most severe first. Use it before list_clashes: a thousand clashes are usually a few dozen problems. by=element puts each clash under the element that clashes the most (one pipe through forty joists is one group).",
-                Schema(With(filter, ("by", Str("element (default), system, level, rule, severity or categories.")))),
+                Schema(With(filter, ("by", Str("element (default), system, workset (workshared models: usually one per discipline), level, rule, severity or categories.")))),
                 (s, a) => s.Groups(Filter(a), a.Str("by") ?? "element")),
 
             new("list_clashes",
@@ -290,7 +290,7 @@ public static class Tools
                 (s, a) => { s.WithdrawRule(a.Str("id") ?? ""); return new { withdrawn = true }; }),
 
             new("try_move",
-                "What would happen to the clashes of one element, in a test, if it were moved: which open clashes disappear, which stay, which new ones appear. Nothing changes in the model. Use it before suggesting a fix, so that you only suggest moves that do not create other clashes. Distances are in millimetres along the model axes (z is up).",
+                "What would happen to the clashes of one element, in a test, if it were moved: which open clashes disappear, which stay, which new ones appear. Nothing changes in the model. Use it before suggesting a fix, so that you only suggest moves that do not create other clashes. Distances are in millimetres along the model axes (z is up). In a workshared model the trial is computed on a copy of the geometry, so nothing is borrowed from the central model, and the answer has 'edit': the workset of the element, who holds it (borrowedBy) and whether central is ahead (outOfDate). If someone else holds it, say who instead of proposing the move.",
                 Schema(Props(
                     ("test", Str("Name of the test to check against.")),
                     ("id", Num("Id of the element to move. It must be in the host model.")),
@@ -299,7 +299,7 @@ public static class Tools
                 (s, a) => s.TryMove(a.Str("test") ?? "", new ElementRef("", (long)(a.Number("id") ?? 0)), a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0)),
 
             new("apply_move",
-                "Moves one element of the host model. The user sees in the modelling program what the move does to the clashes and it is applied only if they agree. Call it only after try_move showed the move helps and after telling the user what you propose. Run the test again afterwards with onlyChanged.",
+                "Moves one element of the host model. The user sees in the modelling program what the move does to the clashes and it is applied only if they agree. Call it only after try_move showed the move helps and after telling the user what you propose. Run the test again afterwards with onlyChanged. In a workshared model the element is borrowed from the central model in the user's name and stays so until they synchronise: tell them. The call is refused, without asking the user, when another person holds the element or the central model has a newer version of it.",
                 Schema(Props(
                     ("test", Str("Name of the test to check against.")),
                     ("id", Num("Id of the element to move.")),
@@ -389,6 +389,7 @@ public static class Tools
         categoryCode = e.CategoryCode,
         name = e.Name,
         system = e.System,
+        workset = e.Workset,
         sizeMm = e.SizeMm,
         part = e.Part,
         document = e.Document.Length == 0 ? null : e.Document,

@@ -29,11 +29,17 @@ public interface IModelSource
 
     /// <summary>
     /// What the element would clash with, in this test, if it were moved by the given distance.
-    /// Nothing is changed in the model.
+    /// Nothing is changed in the model, and in a workshared model nothing is borrowed.
     /// </summary>
     SearchResult TryMove(ElementRef element, double dxMm, double dyMm, double dzMm, TestDefinition test, SearchOptions options);
 
-    /// <summary>Moves the element in the model.</summary>
+    /// <summary>Whether the element can be changed now. It only reads: nothing is borrowed by asking.</summary>
+    EditStatus EditState(ElementRef element);
+
+    /// <summary>
+    /// Moves the element in the model. In a workshared model the element is first borrowed from
+    /// the central model in the name of the person at the model, and the move fails if it cannot be.
+    /// </summary>
     void Move(ElementRef element, double dxMm, double dyMm, double dzMm);
 
     /// <summary>Current data of one element with all its parameters, or null if it no longer exists.</summary>

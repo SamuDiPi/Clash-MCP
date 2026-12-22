@@ -23,6 +23,9 @@ public readonly record struct Box(double MinX, double MinY, double MinZ, double 
 
     public Box Add(XYZ p) => Union(new Box(p.X, p.Y, p.Z, p.X, p.Y, p.Z));
 
+    public Box Shift(double dx, double dy, double dz) =>
+        IsEmpty ? this : new(MinX + dx, MinY + dy, MinZ + dz, MaxX + dx, MaxY + dy, MaxZ + dz);
+
     public Box Grow(double by) => IsEmpty ? this : new(MinX - by, MinY - by, MinZ - by, MaxX + by, MaxY + by, MaxZ + by);
 
     /// <summary>The middle of the volume the two boxes share.</summary>

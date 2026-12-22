@@ -78,6 +78,15 @@ public sealed class RevitApprover : IApprover
         text.AppendLine($"Interferenze nuove: {outcome.Created.Count}");
         foreach (RawClash c in outcome.Created.Take(8))
             text.AppendLine($"  • {c.A.Label()} / {c.B.Label()}");
+        if (outcome.Edit is { Shared: true } edit)
+        {
+            text.AppendLine();
+            text.AppendLine("Modello condiviso" + (edit.Workset is null ? "." : $", workset «{edit.Workset}»."));
+            text.AppendLine(edit.BorrowedByMe
+                ? "L'elemento è già in prestito a te."
+                : "Spostandolo, l'elemento viene preso in prestito a tuo nome dal modello centrale e resta tuo fino alla prossima sincronizzazione.");
+            text.AppendLine("La prova è stata calcolata senza toccare il modello: gli elementi ospitati o collegati non sono stati considerati.");
+        }
         text.AppendLine();
         text.AppendLine("Lo spostamento si può annullare con Annulla di Revit.");
         return Ask("Spostare questo elemento?", text.ToString(), "Sposta", "Non spostare");
