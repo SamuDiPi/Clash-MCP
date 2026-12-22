@@ -24,15 +24,24 @@ Il componente è stato scritto su un computer senza Revit. È stato controllato 
 
 Senza il componente il server parte e risponde, ma ogni strumento dice che il registro non è raggiungibile.
 
-## Installare il componente
+## Installare
 
-Su un computer con Revit 2025 e l'SDK .NET 8:
+Sul computer dove è installato Revit 2025, con Revit chiuso:
 
-```
-dotnet build src/ClashMcp.Revit -p:Deploy=true
-```
+1. Scarica questa repo (pulsante Code, Download ZIP) ed estrai tutto in una cartella.
+2. Fai doppio clic su `Installa.cmd`.
 
-Il comando compila e copia il componente nella cartella dei componenti aggiuntivi dell'utente. Al riavvio Revit chiede se caricarlo, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
+Il file fa tre cose, senza diritti di amministratore:
+
+- crea il server MCP come programma unico in `%LOCALAPPDATA%\Clash-MCP`;
+- compila il componente con le librerie del Revit installato e lo copia tra i componenti aggiuntivi dell'utente;
+- aggiunge il server alla configurazione di Claude Desktop, dopo averne salvato una copia.
+
+Se manca l'SDK .NET 8 di Microsoft lo installa con winget. Se la compilazione fallisce, gli errori restano nel file `installa-errori.txt` accanto a `Installa.cmd`.
+
+Al primo avvio Revit chiede se caricare il componente, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
+
+Chi preferisce la riga di comando può usare `dotnet build src/ClashMcp.Revit -p:Deploy=true` per il solo componente.
 
 ## Limiti noti del componente
 
@@ -89,14 +98,13 @@ dotnet test
 
 ## Collegare un assistente
 
-Con Claude Desktop, nel file di configurazione dei server MCP:
+`Installa.cmd` collega già Claude Desktop. A mano, nel file di configurazione dei server MCP:
 
 ```json
 {
   "mcpServers": {
     "clash": {
-      "command": "dotnet",
-      "args": ["C:/percorso/ClashMcp.Server.dll"]
+      "command": "C:/Users/nome/AppData/Local/Clash-MCP/ClashMcp.Server.exe"
     }
   }
 }
