@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
@@ -62,10 +63,18 @@ public static class Pipe
 
     static string Answer(string line, ClashService service, Action<int, int> progress)
     {
+        string tool = "?";
+        var clock = Stopwatch.StartNew();
         try
         {
             using JsonDocument request = JsonDocument.Parse(line);
-            string tool = request.RootElement.GetProperty("tool").GetString() ?? "";
+            tool = request.RootElement.GetProperty("tool").GetString() ?? "";
+            // The server and the add-in are installed together: one left behind by an update would fail in ways hard to read.
+            string theirs = request.RootElement.TryGetProperty("version", out JsonElement v) ? v.GetString() ?? "?" : "older than 0.3";
+            if (theirs != BuildInfo.Version)
+                throw new VersionMismatchException(
+                    $"The Clash-MCP server is version {theirs} and the add-in in the modelling program is version {BuildInfo.Version}. " +
+                    "They must be the same: tell the user to close the modelling program, run Installa.cmd again, and restart the modelling program and the assistant.");
             JsonElement args = request.RootElement.TryGetProperty("args", out JsonElement a) ? a : default;
             object? result = Tools.Call(service, tool, args, progress);
             var answer = new JsonObject { ["ok"] = true };
@@ -75,17 +84,22 @@ public static class Pipe
                 answer["image"] = new JsonObject { ["mimeType"] = pictured.Image.MimeType, ["data"] = Convert.ToBase64String(pictured.Image.Data) };
             }
             answer["result"] = JsonSerializer.SerializeToNode(result, Json.Options);
+            Log.Write($"{tool}: fatto in {clock.ElapsedMilliseconds} ms");
             return answer.ToJsonString();
         }
         catch (Exception e)
         {
+            // A wrong name or value is the caller's mistake and one line tells it; anything else is recorded in full.
+            if (e is ArgumentException or KeyNotFoundException or VersionMismatchException) Log.Write($"{tool}: rifiutato, {e.Message}");
+            else Log.Error(tool, e);
             return new JsonObject { ["ok"] = false, ["error"] = e.Message }.ToJsonString();
         }
     }
 
     /// <summary>Sends one tool call and returns its result. Throws PipeException on failure.</summary>
     /// <param name="progress">Called with (done, total) while a long tool runs.</param>
-    public static ToolAnswer Call(string pipeName, string tool, JsonElement args, Action<int, int>? progress = null, int connectTimeoutMs = 2000)
+    /// <param name="version">The version to declare; the caller's own unless a test says otherwise.</param>
+    public static ToolAnswer Call(string pipeName, string tool, JsonElement args, Action<int, int>? progress = null, int connectTimeoutMs = 2000, string? version = null)
     {
         using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.CurrentUserOnly);
         try
@@ -98,7 +112,7 @@ public static class Pipe
         }
         using var reader = new StreamReader(pipe, Utf8, false, 4096, leaveOpen: true);
         using var writer = new StreamWriter(pipe, Utf8, 4096, leaveOpen: true);
-        var request = new JsonObject { ["tool"] = tool };
+        var request = new JsonObject { ["tool"] = tool, ["version"] = version ?? BuildInfo.Version };
         if (args.ValueKind == JsonValueKind.Object) request["args"] = JsonNode.Parse(args.GetRawText());
         writer.WriteLine(request.ToJsonString());
         writer.Flush();
@@ -127,6 +141,11 @@ public sealed record ToolImage(string MimeType, string Data);
 
 /// <summary>The result of a tool call: its JSON and, for some tools, a picture.</summary>
 public sealed record ToolAnswer(string Json, ToolImage? Image = null);
+
+public sealed class VersionMismatchException : Exception
+{
+    public VersionMismatchException(string message) : base(message) { }
+}
 
 public sealed class PipeException : Exception
 {

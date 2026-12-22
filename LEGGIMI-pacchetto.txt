@@ -1,0 +1,64 @@
+Clash-MCP - versione di prova (beta)
+====================================
+
+Registro delle interferenze per Revit 2025, da usare con Claude Desktop.
+
+Questa è una versione di prova: usala su una copia del modello, non sul modello di commessa.
+
+
+COSA SERVE
+
+- Windows con Revit 2025.
+- Claude Desktop installato sullo stesso computer, con il tuo accesso.
+
+Non serve installare altro.
+
+
+INSTALLARE
+
+1. Estrai tutto il contenuto di questo archivio in una cartella.
+2. Chiudi Revit.
+3. Fai doppio clic su Installa.cmd.
+4. Apri Revit 2025. Alla domanda sul componente Clash-MCP scegli "Carica sempre".
+5. Apri un modello piccolo. Nella scheda Componenti aggiuntivi c'è il pannello Clash-MCP:
+   premi Autoprova. Deve dire "Autoprova superata".
+6. Chiudi del tutto Claude Desktop, anche dall'icona vicino all'orologio, e riaprilo.
+7. Con il modello aperto in Revit, scrivi a Claude: Da dove comincio?
+
+L'installazione riguarda solo il tuo utente e non chiede diritti di amministratore.
+Windows può mostrare un avviso perché i programmi non sono firmati.
+
+
+SE QUALCOSA NON VA
+
+Nel pannello Clash-MCP di Revit c'è il pulsante Diario: apre la cartella con il file
+clash-mcp.log. Manda quel file a chi ti ha dato questo pacchetto.
+
+Il diario dice quali operazioni sono state fatte, quanto hanno impiegato e gli errori.
+Non contiene i dati degli elementi del modello, ma contiene i nomi che hai dato ai test
+e può contenere percorsi di file: dagli un'occhiata prima di mandarlo.
+
+
+RISERVATEZZA
+
+I dati che Claude legge dal registro (nomi, parametri, note degli elementi) vanno al
+servizio che lo fornisce. Prima di usarlo su un modello di commessa verifica che il
+contratto con il cliente lo permetta.
+
+Lo strumento aiuta a ordinare e seguire le interferenze. Non certifica che un modello
+ne sia privo: il controllo resta di chi firma il progetto.
+
+
+TOGLIERLO
+
+- Cancella il file ClashMcp.addin e la cartella ClashMcp da
+  %APPDATA%\Autodesk\Revit\Addins\2025
+- Cancella la cartella %LOCALAPPDATA%\Clash-MCP
+- In Claude Desktop, Impostazioni, Sviluppatore, Modifica configurazione: togli la voce "clash".
+  La configurazione di prima dell'installazione è nel file accanto, che finisce in
+  .prima-di-clash-mcp
+
+
+Licenza MIT, vedi LICENSE.txt. Sorgenti: https://github.com/SamuDiPi/Clash-MCP
+Progetto indipendente, non affiliato ad Autodesk. Revit è un marchio di Autodesk, Inc.,
+citato solo per indicare la compatibilità.

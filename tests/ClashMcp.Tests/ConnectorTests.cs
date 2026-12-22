@@ -343,6 +343,65 @@ public class ConnectorTests
         await host;
     }
 
+    // ---- repair at a distance ------------------------------------------
+
+    [Fact]
+    public async Task A_server_of_another_version_is_told_to_reinstall()
+    {
+        var (service, _, _) = Service();
+        string pipeName = "clash-mcp-test-" + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        Task host = Pipe.Host(pipeName, service, stop.Token);
+
+        Assert.Contains("\"version\"", Pipe.Call(pipeName, "model_info", default).Json);
+        PipeException refused = Assert.Throws<PipeException>(() => Pipe.Call(pipeName, "model_info", default, version: "0.0.1"));
+        Assert.Contains("version 0.0.1", refused.Message);
+        Assert.Contains("Installa.cmd", refused.Message);
+
+        stop.Cancel();
+        await host;
+    }
+
+    [Fact]
+    public async Task The_diary_tells_what_ran_and_what_broke_but_not_the_data_of_the_model()
+    {
+        var (service, source, _) = Service();
+        string file = Path.Combine(source.Dir, "log", "clash-mcp.log");
+        string pipeName = "clash-mcp-test-" + Guid.NewGuid().ToString("N");
+        using var stop = new CancellationTokenSource();
+        Task host = Pipe.Host(pipeName, service, stop.Token);
+        Log.Start(file);
+        try
+        {
+            source.Next = new() { Raw(El(1, "Pipes", system: "Segreto di commessa"), El(101, "Structural Framing")) };
+            JsonElement Args(object o) => JsonDocument.Parse(JsonSerializer.Serialize(o)).RootElement;
+            Pipe.Call(pipeName, "run_test", Args(new { name = "pipes-beams" }));
+            Pipe.Call(pipeName, "list_clashes", default);
+            Assert.Throws<PipeException>(() => Pipe.Call(pipeName, "run_test", Args(new { name = "nothing" })));
+            source.Fail = new NotSupportedException("solid kernel failure");
+            Assert.Throws<PipeException>(() => Pipe.Call(pipeName, "run_test", Args(new { name = "pipes-beams" })));
+        }
+        finally
+        {
+            Log.Stop();
+            stop.Cancel();
+            await host;
+        }
+
+        string text = File.ReadAllText(file);
+        Assert.Contains("list_clashes: fatto in", text);
+        Assert.Contains("ricerca 'pipes-beams' (hard): ", text);
+        Assert.Contains("1 nuove", text);
+        Assert.Contains("run_test: rifiutato, No test named", text);
+        Assert.Contains("NotSupportedException: solid kernel failure", text);
+        Assert.Contains("   at ", text); // the place in the code, which is what a repair needs
+        Assert.DoesNotContain("Segreto di commessa", text);
+
+        // Off again: nothing more is written.
+        Log.Write("scritto a diario spento");
+        Assert.DoesNotContain("diario spento", File.ReadAllText(file));
+    }
+
     // ---- bundle --------------------------------------------------------
 
     [Fact]
@@ -351,7 +410,8 @@ public class ConnectorTests
         JsonElement manifest = JsonDocument.Parse(Manifest.Build().ToJsonString()).RootElement;
         foreach (string field in new[] { "manifest_version", "name", "version", "description", "author", "server" })
             Assert.True(manifest.TryGetProperty(field, out _), field);
-        Assert.Equal(typeof(McpServer).Assembly.GetName().Version!.ToString(3), manifest.GetProperty("version").GetString());
+        Assert.Equal(BuildInfo.Version, manifest.GetProperty("version").GetString());
+        Assert.Matches(@"^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$", BuildInfo.Version);
         Assert.Equal("binary", manifest.GetProperty("server").GetProperty("type").GetString());
         Assert.EndsWith(manifest.GetProperty("server").GetProperty("entry_point").GetString()!,
             manifest.GetProperty("server").GetProperty("mcp_config").GetProperty("command").GetString());

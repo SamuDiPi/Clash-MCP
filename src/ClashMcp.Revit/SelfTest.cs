@@ -40,6 +40,7 @@ public sealed class SelfTestCommand : IExternalCommand
                 passed = false;
                 report.AppendLine("Errore: " + e.Message);
                 report.AppendLine(e.GetType().FullName);
+                Log.Error("autoprova", e);
             }
             finally
             {
@@ -47,10 +48,12 @@ public sealed class SelfTestCommand : IExternalCommand
             }
         }
 
+        Log.Write((passed ? "autoprova superata" : "autoprova NON superata") + Environment.NewLine + report.ToString().TrimEnd());
+
         new TaskDialog("Clash-MCP")
         {
             MainInstruction = passed ? "Autoprova superata" : "Autoprova NON superata",
-            MainContent = report + (passed ? "" : "\nCopia questo testo e mandalo a chi segue il progetto."),
+            MainContent = report + (passed ? "" : "\nManda a chi segue il progetto il file del diario: lo trovi con il pulsante Diario."),
         }.Show();
         return Result.Succeeded;
     }

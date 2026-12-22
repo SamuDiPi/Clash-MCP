@@ -16,7 +16,7 @@
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <RevitYear Condition="'$(RevitYear)' == ''">2025</RevitYear>
     <RevitApiDir Condition="'$(RevitApiDir)' == ''">C:\Program Files\Autodesk\Revit $(RevitYear)</RevitApiDir>
-    <AddinsDir>$(AppData)\Autodesk\Revit\Addins\$(RevitYear)</AddinsDir>
+    <AddinsDir Condition="'$(AddinsDir)' == ''">$(AppData)\Autodesk\Revit\Addins\$(RevitYear)</AddinsDir>
   </PropertyGroup>
 
   <ItemGroup>

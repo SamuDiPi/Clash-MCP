@@ -17,6 +17,22 @@ public sealed class App : IExternalApplication
 
     public Result OnStartup(UIControlledApplication application)
     {
+        Log.Start(Log.DefaultPath);
+        try
+        {
+            Result result = Start(application);
+            Log.Write($"componente {BuildInfo.Version} avviato in Revit {application.ControlledApplication.VersionNumber} ({application.ControlledApplication.VersionBuild}), canale {PipeName}");
+            return result;
+        }
+        catch (Exception e)
+        {
+            Log.Error("avvio del componente", e);
+            throw;
+        }
+    }
+
+    static Result Start(UIControlledApplication application)
+    {
         Bridge = new RevitBridge();
         Service = new ClashService(new RevitModelSource(Bridge, Tracker), new RevitApprover(Bridge, Environment.UserName));
         PipeName = Environment.GetEnvironmentVariable("CLASH_MCP_PIPE") ?? Pipe.DefaultName;
@@ -35,6 +51,10 @@ public sealed class App : IExternalApplication
         panel.AddItem(new PushButtonData("ClashMcpSelfTest", "Autoprova", typeof(App).Assembly.Location, typeof(SelfTestCommand).FullName)
         {
             ToolTip = "Controlla su questo computer che la ricerca delle interferenze funzioni. Non modifica il modello.",
+        });
+        panel.AddItem(new PushButtonData("ClashMcpLog", "Diario", typeof(App).Assembly.Location, typeof(LogCommand).FullName)
+        {
+            ToolTip = "Apre la cartella del diario di Clash-MCP: è il file da mandare a chi segue il progetto quando qualcosa non va.",
         });
         return Result.Succeeded;
     }
@@ -99,8 +119,33 @@ public sealed class StatusCommand : IExternalCommand
         text.AppendLine();
         text.AppendLine("Se non sai cosa chiedere, scrivi a Claude: «Da dove comincio?»");
         text.AppendLine($"Canale per l'assistente: {App.PipeName}");
+        text.AppendLine($"Versione: {BuildInfo.Version}");
 
         new TaskDialog("Clash-MCP") { MainInstruction = "Registro delle interferenze", MainContent = text.ToString() }.Show();
+        return Result.Succeeded;
+    }
+}
+
+/// <summary>Opens the folder of the diary, with the file selected, so that it can be sent.</summary>
+[Transaction(TransactionMode.Manual)]
+public sealed class LogCommand : IExternalCommand
+{
+    public Result Execute(ExternalCommandData commandData, ref string message, ElementSet elements)
+    {
+        string? path = Log.Path;
+        if (path is null || !File.Exists(path))
+        {
+            message = "Il diario di Clash-MCP non è stato ancora scritto.";
+            return Result.Failed;
+        }
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = false });
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            new TaskDialog("Clash-MCP") { MainInstruction = "Diario", MainContent = path }.Show();
+        }
         return Result.Succeeded;
     }
 }

@@ -174,6 +174,7 @@ public sealed class ClashService
             return new
             {
                 title = model.Title,
+                version = BuildInfo.Version,
                 registerFile = model.StorePath,
                 levels = summary.Levels,
                 links = summary.Links,
@@ -319,12 +320,31 @@ public sealed class ClashService
         options.Progress = (done, total) => { run.Done = done; run.Total = total; };
         run.Task = Task.Run(() =>
         {
-            SearchResult found = _source.FindClashes(test, options);
+            var clock = Stopwatch.StartNew();
+            SearchResult found;
+            try
+            {
+                found = _source.FindClashes(test, options);
+            }
+            catch (OperationCanceledException)
+            {
+                Log.Write($"ricerca '{test.Name}': fermata dopo {clock.Elapsed.TotalSeconds:0.0} s, a {run.Done} di {run.Total}");
+                throw;
+            }
+            catch (Exception e)
+            {
+                Log.Error($"ricerca '{test.Name}' ({test.Kind}, dopo {clock.Elapsed.TotalSeconds:0.0} s, a {run.Done} di {run.Total})", e);
+                throw;
+            }
             lock (_lock)
             {
                 RunSummary summary = Merge(test, found);
                 if (found.Warnings.Count > 0) summary.Warnings = found.Warnings;
                 Save();
+                Log.Write($"ricerca '{test.Name}' ({test.Kind}{(summary.Partial ? ", parziale" : "")}): {clock.Elapsed.TotalSeconds:0.0} s, " +
+                          $"{found.Clashes.Count} grezze, {summary.Found} registrate, {summary.New} nuove, {summary.Resolved} risolte, " +
+                          $"{summary.Unverified} non verificate, {summary.RelatedSkipped} per costruzione, {summary.BelowTolerance} sotto tolleranza");
+                foreach (string warning in found.Warnings) Log.Write($"ricerca '{test.Name}': avviso, {warning}");
                 return summary;
             }
         });

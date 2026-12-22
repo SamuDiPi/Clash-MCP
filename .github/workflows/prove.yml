@@ -1,0 +1,23 @@
+# Compila il nucleo e il server e lancia le prove automatiche a ogni modifica.
+# Il componente per Revit non viene compilato qui: servono le librerie di Revit,
+# che stanno solo su un computer dove Revit e' installato.
+name: Prove
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  prove:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet test --nologo

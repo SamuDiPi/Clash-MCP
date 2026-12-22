@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.2, in sviluppo.
+Versione 0.3.0-beta.1, in sviluppo.
 
 | Parte | Stato |
 |---|---|
@@ -27,7 +27,15 @@ Senza il componente il server parte e risponde, ma ogni strumento dice che il re
 
 ## Installare
 
-Sul computer dove è installato Revit 2025, con Revit chiuso:
+Ci sono due strade. Tutte e due si fanno sul computer dove è installato Revit 2025, con Revit chiuso, e riguardano solo l'utente corrente.
+
+### Dal pacchetto pronto
+
+Chi ha ricevuto il file `Clash-MCP-<versione>.zip` lo estrae in una cartella e fa doppio clic su `Installa.cmd`. Non c'è niente da compilare e non serve installare altro. Le istruzioni sono nel file `LEGGIMI.txt` dentro il pacchetto.
+
+Il pacchetto pronto non si scarica ancora da questa pagina: per ora lo crea chi ha i sorgenti e un computer con Revit, come spiegato più sotto.
+
+### Dai sorgenti
 
 1. Scarica questa repo (pulsante Code, Download ZIP) ed estrai tutto in una cartella.
 2. Fai doppio clic su `Installa.cmd`.
@@ -43,6 +51,16 @@ Se manca l'SDK .NET 8 di Microsoft lo installa con winget. Se la compilazione fa
 Al primo avvio Revit chiede se caricare il componente, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
 
 Chi preferisce la riga di comando può usare `dotnet build src/ClashMcp.Revit -p:Deploy=true` per il solo componente.
+
+### Creare il pacchetto pronto
+
+Il componente si compila solo dove ci sono le librerie di Revit, quindi il pacchetto pronto nasce su un computer con Revit 2025.
+
+1. Scarica i sorgenti come sopra.
+2. Con Revit chiuso, fai doppio clic su `Crea-pacchetto.cmd`. Installa tutto su quel computer, come `Installa.cmd`, e in più crea accanto a sé `Clash-MCP-<versione>.zip`.
+3. Apri Revit e premi Autoprova. Solo se è superata il pacchetto va dato ad altri.
+
+Dentro il pacchetto ci sono i programmi compilati, l'installatore, la licenza e le istruzioni. Le librerie di Revit non ci sono: il componente usa quelle del Revit di chi lo installa. I programmi non sono firmati, e Windows o Revit possono mostrare un avviso.
 
 ### In alternativa: come estensione di Claude Desktop
 
@@ -76,6 +94,16 @@ Il server pubblica alcune richieste già scritte. In Claude Desktop compaiono ne
 | Proponi una soluzione per un gruppo | Mostra un gruppo e prova uno spostamento senza toccare il modello |
 
 Ogni comando dice all'assistente di fermarsi a chiedere prima di salvare, proporre o spostare. Le approvazioni restano nella finestra di Revit.
+
+## Diario
+
+Il componente tiene un diario in `%LOCALAPPDATA%\Clash-MCP\log\clash-mcp.log`. Il pulsante Diario del pannello Clash-MCP apre la cartella. Quando qualcosa non va, è il file da mandare a chi segue il progetto.
+
+- Registra l'avvio, con la versione del componente e di Revit, ogni operazione chiesta dall'assistente con la sua durata, il riepilogo di ogni ricerca, l'esito dell'Autoprova e gli errori per intero.
+- Non registra gli argomenti delle operazioni né i loro risultati, quindi non contiene i dati degli elementi del modello. Contiene i nomi dati ai test e può contenere percorsi di file: conviene dargli un'occhiata prima di mandarlo.
+- Resta sul computer. Oltre il megabyte ricomincia, tenendo una copia del precedente.
+
+Il server e il componente si scambiano la versione a ogni chiamata. Se uno dei due è rimasto indietro dopo un aggiornamento, l'assistente dice di ripetere l'installazione invece di dare un errore oscuro.
 
 ## Autoprova
 
@@ -156,6 +184,8 @@ Serve l'SDK .NET 8.
 dotnet build
 dotnet test
 ```
+
+A ogni modifica su GitHub le stesse prove vengono lanciate da sole (`.github/workflows/prove.yml`). Il componente per Revit resta fuori, perché lì le librerie di Revit non ci sono.
 
 ## Collegare un assistente
 

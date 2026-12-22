@@ -11,6 +11,11 @@ public static class Program
     {
         var utf8 = new UTF8Encoding(false);
         using var output = new StreamWriter(Console.OpenStandardOutput(), utf8) { AutoFlush = true };
+        if (args.Length == 1 && args[0] == "--version")
+        {
+            output.WriteLine(BuildInfo.Version);
+            return 0;
+        }
         if (args.Length == 1 && args[0] == "--manifest")
         {
             // The description of this server for an installable bundle, written from the same tables it serves.
@@ -208,7 +213,7 @@ public sealed class McpServer
         }.ToJsonString());
     }
 
-    internal static string Version => typeof(McpServer).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+    internal static string Version => BuildInfo.Version;
 
     const string Instructions =
         "Clash register of the model open in the modelling program. The geometry search is done by the program; " +
