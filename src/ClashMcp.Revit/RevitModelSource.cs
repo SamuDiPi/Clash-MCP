@@ -785,7 +785,6 @@ public sealed class RevitModelSource : IModelSource
                 // The program adds the name of the view and the extension: the file is found by looking in the folder.
                 FilePath = Path.Combine(dir, "view"),
                 ExportRange = ExportRange.SetOfViews,
-                ImageFileType = type,
                 HLRandWFViewsFileType = type,
                 ShadowViewsFileType = type,
                 ZoomType = ZoomFitType.FitToPage,
