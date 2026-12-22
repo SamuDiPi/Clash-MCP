@@ -168,6 +168,14 @@ assistente  <-- MCP su stdin/stdout -->  ClashMcp.Server  <-- pipe locale -->  c
 - La **pipe** accetta solo l'utente corrente.
 - Il registro di un modello è un file JSON accanto al modello. Le esportazioni finiscono sempre nella cartella `clash-export` accanto al registro.
 
+## Disinstallazione
+
+1. Chiudi Revit.
+2. Fai doppio clic su `Disinstalla.cmd`: toglie il componente da Revit e il diario.
+3. In Claude Desktop: Impostazioni → Estensioni → Clash-MCP → Disinstalla.
+
+I registri delle interferenze (i file `.clash.json` accanto ai modelli, o in `Documenti\Clash-MCP`) non vengono toccati: sono il lavoro fatto, e si cancellano a mano se non servono più.
+
 ## La vista del registro e le fasi
 
 La vista 3D che il registro crea per mostrare un'interferenza usa la **fase** e il **filtro delle fasi** del progetto: li prende dalla vista che hai aperta in quel momento. Se stai già guardando la vista del registro, la prima volta prende la coppia più usata nelle altre viste del modello, poi tiene quella che ha.

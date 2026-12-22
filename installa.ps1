@@ -193,6 +193,8 @@ if ($Pacchetto) {
         $voci = @(
             @((Join-Path $qui "Installa.cmd"), "Installa.cmd"),
             @((Join-Path $qui "installa.ps1"), "installa.ps1"),
+            @((Join-Path $qui "Disinstalla.cmd"), "Disinstalla.cmd"),
+            @((Join-Path $qui "disinstalla.ps1"), "disinstalla.ps1"),
             @((Join-Path $qui "LICENSE"), "LICENSE.txt"),
             @((Join-Path $qui "LEGGIMI-pacchetto.txt"), "LEGGIMI.txt"),
             @($fileEstensione, "Clash-MCP.mcpb"),

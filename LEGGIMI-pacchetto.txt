@@ -55,10 +55,9 @@ ne sia privo: il controllo resta di chi firma il progetto.
 
 TOGLIERLO
 
-- Cancella il file ClashMcp.addin e la cartella ClashMcp da
-  %APPDATA%\Autodesk\Revit\Addins\2025
+- Chiudi Revit e fai doppio clic su Disinstalla.cmd: toglie il componente da Revit e il diario.
 - In Claude Desktop, Impostazioni, Estensioni: togli Clash-MCP.
-- Cancella la cartella %LOCALAPPDATA%\Clash-MCP, dove sta il diario.
+- I registri delle interferenze (file .clash.json) non vengono toccati.
 
 
 Licenza MIT, vedi LICENSE.txt. Sorgenti: https://github.com/SamuDiPi/Clash-MCP
