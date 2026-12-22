@@ -58,6 +58,8 @@ public static class Tools
         ["preview_rule"] = ("Anteprima di una regola", ToolKind.Read),
         ["request_rule_approval"] = ("Chiedi l'approvazione di una regola", ToolKind.Write),
         ["withdraw_rule"] = ("Ritira una regola proposta", ToolKind.Destructive),
+        ["list_base_rules"] = ("Regole base per la progettazione integrata", ToolKind.Read),
+        ["apply_base_rules"] = ("Applica le regole base", ToolKind.Write),
         ["try_move"] = ("Prova uno spostamento", ToolKind.Read),
         ["apply_move"] = ("Sposta un elemento", ToolKind.Destructive),
         ["try_bypass"] = ("Prova uno scavallo", ToolKind.Read),
@@ -294,6 +296,18 @@ public static class Tools
             new("withdraw_rule", "Removes a rule that is still a proposal or was rejected. Approved rules can be retired only by the user.",
                 Schema(Props(("id", Str("Rule id, like R3."))), "id"),
                 (s, a) => { s.WithdrawRule(a.Str("id") ?? ""); return new { withdrawn = true }; }),
+
+            new("list_base_rules",
+                "The ready-made rules for integrated design, where electrical, mechanical, fire protection and building models meet, and the tests worth having between the disciplines. The rules come in groups: contacts that are there by construction (a lamp in a ceiling, a socket in a wall, a conduit laid in a chase, connected elements) become Negligible, so they stop looking like clashes; soft contacts (insulation, flexible ducts, electrical against electrical) become Minor; crossings of structure, floors and walls become Critical or Major; and installations against each other become Major with a reason that says who usually gives way. " +
+                "Each rule comes with its state in the register (null when it is not there) and how many open clashes it matches now. The most severe rule that matches a clash wins. Use it at the first check of a model, before classifying by hand: show the groups to the user, say what each does, and apply the ones they want with apply_base_rules. " +
+                "'tests' are suggestions: create the ones the user wants with the ordinary tool for tests. B05 and B06 look for 'tracc' and 'incass' in the parameter Posa: if the office writes the laying differently, propose an ordinary rule with their wording instead. B30 looks for 'scaric' in the system name.",
+                Schema(Props()),
+                (s, a) => new { rules = s.ListBaseRules(), tests = BaseRules.Tests }),
+
+            new("apply_base_rules",
+                "Puts base rules in the register and asks the user, once for all of them, to approve them in the modelling program. Give the codes (B01, B02, ...), or none for all the rules not approved yet. They take effect only if the user agrees; then the open clashes are classified again and the answer says how many changed. Tell the user first which rules you are about to ask for and what each does.",
+                Schema(Props(("codes", StrList("Codes of the base rules. Empty: all.")))),
+                (s, a) => s.ApplyBaseRules(a.List("codes"), "assistant")),
 
             new("try_move",
                 "What would happen to the clashes of some elements, in a test, if they were moved together by the same distance: which open clashes disappear, which stay, which new ones appear. Nothing changes in the model. Use it before suggesting a fix, so that you only suggest moves that do not create other clashes. " +

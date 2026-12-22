@@ -794,6 +794,85 @@ public sealed class ClashService
         }
     }
 
+    // ---- base rules -------------------------------------------------------
+
+    Rule? InRegister(BaseRule b) =>
+        _data.Rules.LastOrDefault(r => r.Name.StartsWith("[" + b.Code + "]", StringComparison.OrdinalIgnoreCase) && r.State != RuleState.Rejected)
+        ?? _data.Rules.LastOrDefault(r => r.Name.StartsWith("[" + b.Code + "]", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The ready-made rules for integrated design, each with what it is in the register now.</summary>
+    public List<BaseRuleStatus> ListBaseRules()
+    {
+        Sync();
+        lock (_lock)
+            return BaseRules.All.Select(b =>
+            {
+                Rule? mine = InRegister(b);
+                return new BaseRuleStatus
+                {
+                    Code = b.Code, Group = b.Group, Name = b.Name, Reason = b.Reason, Severity = b.Severity, Conditions = b.Conditions,
+                    State = mine?.State.ToString(), RuleId = mine?.Id, Matches = Preview(mine ?? b.ToRule()).Matches,
+                };
+            }).ToList();
+    }
+
+    /// <summary>
+    /// Puts the chosen base rules in the register and asks the person at the model, once for all of
+    /// them, whether to approve them. No code: all those not approved yet.
+    /// </summary>
+    public BaseRulesOutcome ApplyBaseRules(IReadOnlyList<string> codes, string proposedBy)
+    {
+        List<BaseRule> chosen = codes.Count == 0
+            ? BaseRules.All.ToList()
+            : codes.Select(c => BaseRules.All.FirstOrDefault(b => string.Equals(b.Code, c.Trim(), StringComparison.OrdinalIgnoreCase))
+                                ?? throw new ArgumentException($"No base rule with code '{c}'.")).Distinct().ToList();
+        Sync();
+        var outcome = new BaseRulesOutcome();
+        var asked = new List<(Rule Rule, RulePreview Preview)>();
+        lock (_lock)
+        {
+            foreach (BaseRule b in chosen)
+            {
+                Rule? mine = InRegister(b);
+                if (mine?.State == RuleState.Approved) { outcome.AlreadyApproved.Add(b.Code); continue; }
+                if (mine is null || mine.State == RuleState.Rejected)
+                {
+                    mine = b.ToRule();
+                    mine.Id = "R" + _data.NextRuleNumber++;
+                    mine.State = RuleState.Proposed;
+                    mine.ProposedBy = proposedBy;
+                    mine.CreatedAt = Clock();
+                    _data.Rules.Add(mine);
+                }
+                asked.Add((mine, Preview(mine)));
+                outcome.Asked.Add(b.Code);
+            }
+            Save();
+        }
+        if (asked.Count == 0) return outcome;
+        Decision decision = _approver.ConfirmRules(asked);
+        outcome.UserDecision = decision.ToString();
+        lock (_lock)
+        {
+            if (decision == Decision.Later) return outcome;
+            Dictionary<string, Severity> was = _data.Clashes.ToDictionary(c => c.Key, c => c.Severity);
+            foreach ((Rule rule, _) in asked)
+            {
+                rule.State = decision == Decision.Approved ? RuleState.Approved : RuleState.Rejected;
+                rule.DecidedBy = _approver.UserName;
+                rule.DecidedAt = Clock();
+            }
+            if (decision == Decision.Approved)
+            {
+                Reclassify();
+                outcome.Applied = true;
+                outcome.Reclassified = _data.Clashes.Count(c => was[c.Key] != c.Severity);
+            }
+            Save();
+        }
+        return outcome;
+    }
+
     /// <summary>Removes a rule that is still a proposal or was rejected.</summary>
     public void WithdrawRule(string id)
     {

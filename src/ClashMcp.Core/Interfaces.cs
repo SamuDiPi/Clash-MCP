@@ -115,6 +115,8 @@ public interface IApprover
 {
     string UserName { get; }
     Decision ConfirmRule(Rule rule, RulePreview preview);
+    /// <summary>One question for several rules: they are approved or rejected together.</summary>
+    Decision ConfirmRules(IReadOnlyList<(Rule Rule, RulePreview Preview)> rules);
     Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note);
     /// <param name="openClashes">Open clashes that exist only because of this geometry and would be removed.</param>
     Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);

@@ -106,6 +106,15 @@ public static class Prompts
             " 5) Chiedimi se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro.",
             new PromptArgument("dal", "Data di inizio del periodo, per esempio 2026-12-14. Vuoto: l'ultima sessione di lavoro.")),
 
+        new("regole-base", "Imposta le regole base tra le discipline",
+            "Propone i controlli tra elettrico, meccanico, antincendio ed edile e le regole che tolgono i falsi clash e ordinano gli altri.",
+            "Aiutami a impostare il modello per la progettazione integrata: elettrico, meccanico, antincendio ed edile." + Ground +
+            " 1) Leggi i controlli tra discipline che conviene avere e dimmi quali mancano nel registro. Chiedimi quali creare, poi creali ed eseguili." +
+            " 2) Leggi le regole base e spiegamele per gruppi, in poche righe: i contatti che ci sono per costruzione, i contatti da verificare, gli attraversamenti di strutture, solai e pareti, e le precedenze tra impianti. Per ogni regola dimmi quante interferenze aperte prenderebbe adesso." +
+            " 3) Chiedimi come scriviamo la posa dei tubi protettivi sottotraccia e incassati nel parametro Posa, e come si chiamano da noi le reti di scarico: se è diverso da quello che cercano le regole base, proponimi una regola con le nostre parole al posto di quelle." +
+            " 4) Chiedimi quali regole applicare e applicale tutte insieme: le confermo io, una volta sola, nella finestra del programma." +
+            " 5) Dimmi quante interferenze hanno cambiato gravità e quante restano da classificare, con gli ID delle più gravi."),
+
         new("controllo-interrati", "Controlla le reti interrate",
             "Controlla distanze tra reti, profondità di posa, pendenze e tratte tra pozzetti dei tubi interrati.",
             "Aiutami a controllare le reti interrate del modello." + Ground +

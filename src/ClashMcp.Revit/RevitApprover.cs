@@ -38,6 +38,19 @@ public sealed class RevitApprover : IApprover
             "Approva: da ora la applica il motore", "Respingi");
     }
 
+    public Decision ConfirmRules(IReadOnlyList<(Rule Rule, RulePreview Preview)> rules)
+    {
+        var text = new StringBuilder();
+        text.AppendLine("Le regole vengono approvate o respinte tutte insieme. Tra più regole che valgono per la stessa interferenza vince la più grave.");
+        foreach ((Rule rule, RulePreview preview) in rules)
+        {
+            text.AppendLine();
+            text.AppendLine($"{rule.Name}  →  {SeverityName(rule.Severity)}  ({preview.Matches} interferenze aperte)");
+            text.AppendLine("  " + rule.Reason);
+        }
+        return Ask($"Approvare queste {rules.Count} regole?", text.ToString(), "Approva tutte: da ora le applica il motore", "Respingi tutte");
+    }
+
     public Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note)
     {
         var text = new StringBuilder();

@@ -1,5 +1,5 @@
 # Installa Clash-MCP per l'utente corrente, senza diritti di amministratore:
-#   1. il componente per Revit;
+#   1. il componente per Revit, in ogni Revit dal 2025 in poi che trova su questo computer;
 #   2. l'estensione di Claude Desktop, cioe' il file Clash-MCP.mcpb, che viene aperto
 #      alla fine perche' Claude Desktop chieda se installarlo.
 #
@@ -15,8 +15,8 @@
 # Attenzione ai nomi: per PowerShell $pacchetto e -Pacchetto sono la stessa variabile.
 
 param(
-    [string]$AnnoRevit = "2025",
-    [string]$CartellaRevit = "",
+    [string]$AnnoRevit = "",
+    [string]$CartellaProgrammi = "",
     [string]$CartellaComponenti = "",
     [switch]$SenzaRevit,
     [switch]$SenzaClaude,
@@ -26,10 +26,12 @@ param(
 $ErrorActionPreference = "Stop"
 $qui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $registro = Join-Path $qui "installa-errori.txt"
-if ($CartellaRevit -eq "") { $CartellaRevit = "C:\Program Files\Autodesk\Revit $AnnoRevit" }
-if ($CartellaComponenti -eq "") { $CartellaComponenti = "$env:APPDATA\Autodesk\Revit\Addins\$AnnoRevit" }
+# -AnnoRevit: solo quel Revit; vuoto, tutti quelli trovati. -CartellaProgrammi: dove stanno le
+# cartelle "Revit <anno>". -CartellaComponenti: dove stanno le cartelle dei componenti, una per anno.
+if ($CartellaProgrammi -eq "") { $CartellaProgrammi = "$env:ProgramFiles\Autodesk" }
+if ($CartellaComponenti -eq "") { $CartellaComponenti = "$env:APPDATA\Autodesk\Revit\Addins" }
 $pronto = Join-Path $qui "pronto"
-$daPronto = Test-Path (Join-Path $pronto "revit\ClashMcp\ClashMcp.Revit.dll")
+$daPronto = Test-Path (Join-Path $pronto "versione.txt")
 $fileEstensione = Join-Path $qui "Clash-MCP.mcpb"
 $configClaude = "$env:APPDATA\Claude\claude_desktop_config.json"
 
@@ -74,6 +76,31 @@ function Leggi-NetDiRevit($cartella) {
     return 8
 }
 
+# I Revit installati su questo computer, dal piu' vecchio: le cartelle "Revit <anno>" che
+# contengono la libreria RevitAPI.dll.
+function Trova-Revit {
+    $trovati = @()
+    if (Test-Path $CartellaProgrammi) {
+        foreach ($c in (Get-ChildItem $CartellaProgrammi -Directory | Where-Object { $_.Name -match '^Revit \d{4}$' })) {
+            if (Test-Path (Join-Path $c.FullName "RevitAPI.dll")) {
+                $trovati += [pscustomobject]@{ Anno = [int]($c.Name.Substring(6)); Cartella = $c.FullName; Net = 8; Componenti = "" }
+            }
+        }
+    }
+    return @($trovati | Sort-Object Anno)
+}
+
+# Come Compila, ma un errore non ferma tutto: serve quando un Revit non si lascia compilare e gli altri si'.
+function Prova-Compila($argomenti, $file) {
+    cmd /c "dotnet $argomenti > `"$file`" 2>&1"
+    if ($LASTEXITCODE -ne 0) {
+        Get-Content $file | Select-String -Pattern "error" | Select-Object -First 8 | ForEach-Object { Write-Host $_.Line }
+        return $false
+    }
+    Remove-Item $file -ErrorAction SilentlyContinue
+    return $true
+}
+
 Write-Host "Installazione di Clash-MCP" -ForegroundColor White
 if ($daPronto) { Write-Host "Dal pacchetto pronto: non c'e' niente da compilare." }
 
@@ -83,27 +110,32 @@ if ($Pacchetto -and $daPronto) { Ferma "Questo e' gia' un pacchetto pronto. Per 
 if ($Pacchetto -and $SenzaRevit) { Ferma "Il pacchetto pronto contiene il componente per Revit: non si puo' creare con -SenzaRevit." }
 if ($daPronto -and -not (Test-Path $fileEstensione)) { Ferma "Nel pacchetto manca il file Clash-MCP.mcpb. Estrai di nuovo tutto l'archivio e riprova." }
 
+# Il componente e' scritto per i Revit che girano su .NET moderno: dal 2025 in poi.
+$annoMinimo = 2025
+$revit = @()
 if (-not $SenzaRevit) {
-    if (-not (Test-Path (Join-Path $CartellaRevit "RevitAPI.dll"))) {
-        Ferma "Revit $AnnoRevit non risulta installato in $CartellaRevit. Questo file va eseguito sul computer dove Revit $AnnoRevit e' installato."
+    $tutti = Trova-Revit
+    if ($AnnoRevit -ne "") {
+        $tutti = @($tutti | Where-Object { "$($_.Anno)" -eq $AnnoRevit })
+        if ($tutti.Count -eq 0) { Ferma "Revit $AnnoRevit non risulta installato in $CartellaProgrammi." }
     }
+    if ($tutti.Count -eq 0) { Ferma "Revit non risulta installato in $CartellaProgrammi. Questo file va eseguito sul computer dove Revit e' installato." }
+    foreach ($r in $tutti) {
+        if ($r.Anno -lt $annoMinimo) { Write-Host "Revit $($r.Anno): non ancora supportato, serve Revit $annoMinimo o successivo. Lo salto." -ForegroundColor Yellow }
+    }
+    $revit = @($tutti | Where-Object { $_.Anno -ge $annoMinimo })
+    if ($revit.Count -eq 0) { Ferma "Su questo computer c'e' solo un Revit precedente al $annoMinimo, che non e' ancora supportato." }
     if (Get-Process -Name Revit -ErrorAction SilentlyContinue) {
         Ferma "Revit e' aperto. Chiudilo e ripeti il doppio clic."
     }
-}
-
-$netRevit = 8
-if (-not $SenzaRevit) {
-    $netRevit = Leggi-NetDiRevit $CartellaRevit
-    Write-Host "Il Revit installato usa .NET $netRevit."
-}
-if ($daPronto -and -not $SenzaRevit) {
-    $netPacchetto = 8
-    if (Test-Path (Join-Path $pronto "net.txt")) { $netPacchetto = [int](Get-Content (Join-Path $pronto "net.txt") | Select-Object -First 1) }
-    if ($netPacchetto -gt $netRevit) {
-        Ferma "Questo pacchetto e' fatto per un Revit $AnnoRevit che usa .NET $netPacchetto, mentre quello installato qui usa .NET $netRevit. Aggiorna Revit $AnnoRevit all'ultimo aggiornamento, oppure chiedi un pacchetto creato su un Revit come il tuo."
+    foreach ($r in $revit) {
+        $r.Net = Leggi-NetDiRevit $r.Cartella
+        $r.Componenti = Join-Path $CartellaComponenti "$($r.Anno)"
+        Write-Host "Revit $($r.Anno): usa .NET $($r.Net)."
     }
 }
+$netRevit = 8
+foreach ($r in $revit) { if ($r.Net -gt $netRevit) { $netRevit = $r.Net } }
 
 if (-not $daPronto) {
     Passo "Strumenti di compilazione"
@@ -134,8 +166,7 @@ if (-not $daPronto) {
 # Desktop lo installa con un doppio clic e lo elenca tra le estensioni.
 Passo "Estensione di Claude Desktop"
 if ($daPronto) {
-    $versione = ""
-    if (Test-Path (Join-Path $pronto "versione.txt")) { $versione = (Get-Content (Join-Path $pronto "versione.txt") | Select-Object -First 1) }
+    $versione = (Get-Content (Join-Path $pronto "versione.txt") | Select-Object -First 1)
     # Un file arrivato da internet porta un segno che fa comparire avvisi a ogni avvio.
     Unblock-File $fileEstensione -ErrorAction SilentlyContinue
     Write-Host "Pronta: $fileEstensione (versione $versione)"
@@ -161,34 +192,58 @@ if ($daPronto) {
 
 # ---- componente per Revit -------------------------------------------------
 
-$componente = Join-Path $CartellaComponenti "ClashMcp"
-if (-not $SenzaRevit) {
-    Passo "Componente per Revit $AnnoRevit"
+# Uno per ogni Revit trovato: ognuno ha le sue librerie e la sua cartella dei componenti.
+# Se uno non riesce gli altri vanno avanti, e alla fine si dice quali.
+$installati = @()
+$falliti = @()
+foreach ($r in $revit) {
+    Passo "Componente per Revit $($r.Anno)"
+    $componente = Join-Path $r.Componenti "ClashMcp"
     if ($daPronto) {
+        $origine = Join-Path $pronto "revit\$($r.Anno)"
+        if (-not (Test-Path (Join-Path $origine "ClashMcp\ClashMcp.Revit.dll"))) {
+            Write-Host "Questo pacchetto non contiene il componente per Revit $($r.Anno): va creato su un computer che ha quel Revit." -ForegroundColor Yellow
+            $falliti += $r.Anno; continue
+        }
+        $netPacchetto = 8
+        if (Test-Path (Join-Path $origine "net.txt")) { $netPacchetto = [int](Get-Content (Join-Path $origine "net.txt") | Select-Object -First 1) }
+        if ($netPacchetto -gt $r.Net) {
+            Write-Host "Il pacchetto e' fatto per un Revit $($r.Anno) che usa .NET $netPacchetto, mentre quello installato qui usa .NET $($r.Net). Aggiorna Revit $($r.Anno) all'ultimo aggiornamento, oppure chiedi un pacchetto creato su un Revit come il tuo." -ForegroundColor Yellow
+            $falliti += $r.Anno; continue
+        }
         New-Item -ItemType Directory -Force $componente | Out-Null
-        Copy-Item (Join-Path $pronto "revit\ClashMcp\*") $componente -Force
-        Copy-Item (Join-Path $pronto "revit\ClashMcp.addin") $CartellaComponenti -Force
+        Copy-Item (Join-Path $origine "ClashMcp\*") $componente -Force
+        Copy-Item (Join-Path $origine "ClashMcp.addin") $r.Componenti -Force
         Get-ChildItem $componente | Unblock-File -ErrorAction SilentlyContinue
-        Unblock-File (Join-Path $CartellaComponenti "ClashMcp.addin") -ErrorAction SilentlyContinue
+        Unblock-File (Join-Path $r.Componenti "ClashMcp.addin") -ErrorAction SilentlyContinue
     } else {
-        Compila "La compilazione del componente per Revit" "build `"$qui\src\ClashMcp.Revit`" -c Release -p:Deploy=true -p:RevitYear=$AnnoRevit -p:RevitNet=$netRevit -p:TreatWarningsAsErrors=false -p:RevitApiDir=`"$CartellaRevit`" -p:AddinsDir=`"$CartellaComponenti`" --nologo"
+        $errori = Join-Path $qui "installa-errori-$($r.Anno).txt"
+        $riuscita = Prova-Compila "build `"$qui\src\ClashMcp.Revit`" -c Release -p:Deploy=true -p:RevitYear=$($r.Anno) -p:RevitNet=$($r.Net) -p:TreatWarningsAsErrors=false -p:RevitApiDir=`"$($r.Cartella)`" -p:AddinsDir=`"$($r.Componenti)`" --nologo" $errori
+        if (-not $riuscita) {
+            Write-Host "La compilazione per Revit $($r.Anno) non e' riuscita. I dettagli sono nel file $errori : mandalo a chi segue il progetto." -ForegroundColor Yellow
+            $falliti += $r.Anno; continue
+        }
     }
-    if (-not (Test-Path (Join-Path $componente "ClashMcp.Revit.dll"))) { Ferma "Il componente non e' stato copiato in $componente." }
-    Write-Host "Installato in $CartellaComponenti"
+    if (-not (Test-Path (Join-Path $componente "ClashMcp.Revit.dll"))) {
+        Write-Host "Il componente non e' stato copiato in $componente." -ForegroundColor Yellow
+        $falliti += $r.Anno; continue
+    }
+    Write-Host "Installato in $($r.Componenti)"
+    $installati += $r
 }
+if (-not $SenzaRevit -and $installati.Count -eq 0) { Ferma "Il componente non e' stato installato in nessun Revit." }
 
 # ---- pacchetto pronto per gli altri ---------------------------------------
 
-# Dentro ci sono l'estensione e il componente appena compilati su questo computer, e questo
-# stesso file, che trovando la cartella "pronto" li usa invece di compilare. Le librerie di
-# Revit non ci sono: il componente le trova nel Revit di chi lo installa.
+# Dentro ci sono l'estensione e i componenti appena compilati su questo computer, uno per ogni
+# Revit, e questo stesso file, che trovando la cartella "pronto" li usa invece di compilare.
+# Le librerie di Revit non ci sono: il componente le trova nel Revit di chi lo installa.
 $archivio = Join-Path $qui "Clash-MCP-$versione.zip"
 if ($Pacchetto) {
     Passo "Pacchetto pronto"
-    $nota = Join-Path $env:TEMP ("clash-mcp-versione-" + [guid]::NewGuid().ToString("N") + ".txt")
-    $notaNet = Join-Path $env:TEMP ("clash-mcp-net-" + [guid]::NewGuid().ToString("N") + ".txt")
-    [IO.File]::WriteAllText($nota, $versione)
-    [IO.File]::WriteAllText($notaNet, "$netRevit")
+    $note = Join-Path $env:TEMP ("clash-mcp-note-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force $note | Out-Null
+    [IO.File]::WriteAllText((Join-Path $note "versione.txt"), $versione)
     try {
         $voci = @(
             @((Join-Path $qui "Installa.cmd"), "Installa.cmd"),
@@ -198,25 +253,31 @@ if ($Pacchetto) {
             @((Join-Path $qui "LICENSE"), "LICENSE.txt"),
             @((Join-Path $qui "LEGGIMI-pacchetto.txt"), "LEGGIMI.txt"),
             @($fileEstensione, "Clash-MCP.mcpb"),
-            @($nota, "pronto/versione.txt"),
-            @($notaNet, "pronto/net.txt"),
-            @((Join-Path $CartellaComponenti "ClashMcp.addin"), "pronto/revit/ClashMcp.addin")
+            @((Join-Path $note "versione.txt"), "pronto/versione.txt")
         )
-        foreach ($file in Get-ChildItem $componente -File) { $voci += ,@($file.FullName, "pronto/revit/ClashMcp/$($file.Name)") }
+        foreach ($r in $installati) {
+            $notaNet = Join-Path $note "net-$($r.Anno).txt"
+            [IO.File]::WriteAllText($notaNet, "$($r.Net)")
+            $voci += ,@($notaNet, "pronto/revit/$($r.Anno)/net.txt")
+            $voci += ,@((Join-Path $r.Componenti "ClashMcp.addin"), "pronto/revit/$($r.Anno)/ClashMcp.addin")
+            foreach ($file in Get-ChildItem (Join-Path $r.Componenti "ClashMcp") -File) { $voci += ,@($file.FullName, "pronto/revit/$($r.Anno)/ClashMcp/$($file.Name)") }
+        }
         Crea-Archivio $archivio $voci
     } finally {
-        Remove-Item $nota, $notaNet -Force -ErrorAction SilentlyContinue
+        Remove-Item $note -Recurse -Force -ErrorAction SilentlyContinue
     }
-    Write-Host "Creato: $archivio"
+    Write-Host "Creato: $archivio (per Revit $(($installati | ForEach-Object { $_.Anno }) -join ', '))"
 }
 
 # ---- fine -----------------------------------------------------------------
 
 Write-Host ""
 Write-Host "INSTALLATO." -ForegroundColor Green
+if ($falliti.Count -gt 0) { Write-Host "Non installato per Revit $($falliti -join ', '): vedi sopra." -ForegroundColor Yellow }
 $n = 1
 if (-not $SenzaRevit) {
-    Write-Host "$n. Apri Revit $AnnoRevit. Alla domanda sul componente Clash-MCP scegli 'Carica sempre'."; $n++
+    $anni = ($installati | ForEach-Object { $_.Anno }) -join ", "
+    Write-Host "$n. Apri Revit ($anni). Alla domanda sul componente Clash-MCP scegli 'Carica sempre'."; $n++
     Write-Host "$n. Apri un modello: nella scheda Componenti aggiuntivi c'e' il pannello Clash-MCP. Premi Autoprova."; $n++
 }
 if (-not $SenzaClaude) {

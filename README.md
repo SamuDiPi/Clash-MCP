@@ -19,7 +19,7 @@ Versione 0.3.0-beta.1, in sviluppo.
 |---|---|
 | Nucleo (`src/ClashMcp.Core`) | Scritto, con prove automatiche |
 | Server MCP (`src/ClashMcp.Server`) | Scritto, con prove automatiche |
-| Componente per Revit 2025 (`src/ClashMcp.Revit`) | Scritto, mai compilato contro Revit né provato su un modello |
+| Componente per Revit 2025 e successivi (`src/ClashMcp.Revit`) | Scritto, mai compilato contro Revit né provato su un modello |
 
 Il componente è stato scritto su un computer senza Revit. È stato controllato dal compilatore solo contro un'imitazione dell'API scritta a memoria, che non fa parte di questa repo. La prima compilazione vera e tutte le prove sono ancora da fare.
 
@@ -29,7 +29,7 @@ Senza il componente l'estensione parte e risponde, ma ogni strumento dice che il
 
 Clash-MCP è fatto di due pezzi, che si installano insieme:
 
-- un **componente per Revit 2025**, che tiene il registro e fa la ricerca;
+- un **componente per Revit** (2025 e successivi), che tiene il registro e fa la ricerca;
 - un'**estensione di Claude Desktop**, il file `Clash-MCP.mcpb`, che collega Claude al componente.
 
 Non serve una chiave API: basta Claude Desktop con il proprio accesso, sullo stesso computer di Revit. L'installazione riguarda solo l'utente corrente e non chiede diritti di amministratore.
@@ -168,10 +168,16 @@ assistente  <-- MCP su stdin/stdout -->  ClashMcp.Server  <-- pipe locale -->  c
 - La **pipe** accetta solo l'utente corrente.
 - Il registro di un modello è un file JSON accanto al modello. Le esportazioni finiscono sempre nella cartella `clash-export` accanto al registro.
 
+## Versioni di Revit
+
+Il componente funziona con **Revit 2025 e successivi**, cioè le versioni che girano sul .NET moderno. L'installatore cerca tutti i Revit presenti sul computer e installa il componente in ognuno; se per uno la compilazione non riesce, gli altri vengono installati lo stesso e l'errore finisce in `installa-errori-<anno>.txt`. Il pacchetto pronto contiene un componente per ogni Revit del computer dove è stato creato.
+
+**Revit 2024 e precedenti non sono ancora supportati**: girano su una generazione diversa di .NET e hanno un'API diversa in più punti, quindi servono una seconda compilazione del nucleo e degli adattamenti. L'installatore li riconosce e li salta dicendolo.
+
 ## Disinstallazione
 
 1. Chiudi Revit.
-2. Fai doppio clic su `Disinstalla.cmd`: toglie il componente da Revit e il diario.
+2. Fai doppio clic su `Disinstalla.cmd`: toglie il componente da tutti i Revit e il diario.
 3. In Claude Desktop: Impostazioni → Estensioni → Clash-MCP → Disinstalla.
 
 I registri delle interferenze (i file `.clash.json` accanto ai modelli, o in `Documenti\Clash-MCP`) non vengono toccati: sono il lavoro fatto, e si cancellano a mano se non servono più.
@@ -227,6 +233,27 @@ Limiti:
 - la prova controlla i nuovi tratti rettilinei, non i raccordi;
 - il tipo della passerella o del tubo deve avere i raccordi per quella piega, altrimenti Revit rifiuta e non cambia niente;
 - scatole e altri elementi fissati sul pezzo che viene scostato non vengono portati sul nuovo tratto.
+
+## Regole base per la progettazione integrata
+
+Quando nello stesso modello si incontrano elettrico, meccanico, antincendio ed edile, molte "interferenze" non lo sono: una lampada sta nel controsoffitto, una presa sta nella parete. Le regole base le tolgono di mezzo e mettono in ordine le altre. In Claude c'è il comando pronto **Imposta le regole base tra le discipline**.
+
+| Gruppo | Regole | Gravità |
+|---|---|---|
+| Contatti per costruzione | elementi collegati o ospitati; apparecchi nel controsoffitto; dispositivi a parete; sanitari su parete o pavimento; elementi nel terreno (tubi interrati, pozzetti, fondazioni); tubi protettivi sottotraccia o incassati (dal parametro *Posa*) | trascurabile |
+| Contatti da verificare | coibentazioni; flessibili; impianti elettrici tra loro | lieve |
+| Attraversamenti | impianti contro strutture | critica |
+| | impianti contro solai; impianti contro pareti | importante |
+| Tra impianti | reti di scarico a gravità; canali aria contro altri impianti; elettrico contro tubazioni; testine sprinkler ostruite; apparecchiature contro impianti | importante, con scritto chi di norma si sposta |
+
+Come funzionano:
+
+- **Le approvi tu, una volta sola**: l'assistente le propone, in Revit compare un'unica finestra con l'elenco e quante interferenze prende ognuna.
+- **Vince la più grave**: una regola "per costruzione" non può mai nascondere un attraversamento di struttura.
+- **Non contengono misure**: dicono solo cosa si tocca per costruzione, cosa richiede un foro e chi di norma cede il passo.
+- **Si adattano**: le regole sui tubi protettivi cercano "tracc" e "incass" nel parametro *Posa*, quella sugli scarichi cerca "scaric" nel nome del sistema. Se da voi si scrive diversamente, l'assistente propone una regola con le vostre parole.
+
+Insieme alle regole l'assistente propone i controlli tra discipline: elettrico-meccanico, elettrico-antincendio, meccanico-antincendio, elettrico-elettrico, impianti-strutture, impianti-edile.
 
 ## Reti interrate
 

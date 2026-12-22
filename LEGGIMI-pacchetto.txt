@@ -1,14 +1,15 @@
 Clash-MCP - versione di prova (beta)
 ====================================
 
-Registro delle interferenze per Revit 2025, da usare con Claude Desktop.
+Registro delle interferenze per Revit (2025 e successivi), da usare con Claude Desktop.
 
 Questa è una versione di prova: usala su una copia del modello, non sul modello di commessa.
 
 
 COSA SERVE
 
-- Windows con Revit 2025.
+- Windows con Revit 2025 o successivo. Il pacchetto vale per le versioni di Revit
+  presenti sul computer dove è stato creato.
 - Claude Desktop installato sullo stesso computer, con il tuo accesso.
 
 Non serve installare altro.
@@ -22,7 +23,7 @@ INSTALLARE
 4. Alla fine si apre Claude Desktop e chiede se installare l'estensione Clash-MCP: conferma.
    Se non si apre, in Claude Desktop vai in Impostazioni, Estensioni, e trascina lì il file
    Clash-MCP.mcpb che trovi in questa cartella.
-5. Apri Revit 2025. Alla domanda sul componente Clash-MCP scegli "Carica sempre".
+5. Apri Revit. Alla domanda sul componente Clash-MCP scegli "Carica sempre".
 6. Apri un modello piccolo. Nella scheda Componenti aggiuntivi c'è il pannello Clash-MCP:
    premi Autoprova. Deve dire "Autoprova superata".
 7. Con il modello aperto in Revit, scrivi a Claude: Da dove comincio?

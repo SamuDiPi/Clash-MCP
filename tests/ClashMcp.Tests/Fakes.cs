@@ -133,6 +133,8 @@ sealed class FakeApprover : IApprover
     public Decision ConfirmBypass(BypassOutcome outcome) { Asked++; LastJump = outcome; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
+    public int LastRulesAsked;
+    public Decision ConfirmRules(IReadOnlyList<(Rule Rule, RulePreview Preview)> rules) { Asked++; LastRulesAsked = rules.Count; return Answer; }
     public Decision ConfirmAcceptance(IReadOnlyList<Clash> clashes, string? note) { Asked++; return Answer; }
     public Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes) { Asked++; LastAffected = openClashes; return Answer; }
     public Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome) { Asked++; LastMove = outcome; return Answer; }

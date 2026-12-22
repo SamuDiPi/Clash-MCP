@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <!--
-    Add-in for Revit 2025. It is not part of ClashMcp.sln, because it builds only where
+    Add-in for Revit 2025 and later (the versions that run on modern .NET; pass -p:RevitYear=2026
+    and so on). It is not part of ClashMcp.sln, because it builds only where
     Revit is installed: its API libraries are referenced from the installation folder and
     are never copied into this repository or into the output.
 
