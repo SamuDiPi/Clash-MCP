@@ -46,6 +46,15 @@ public static class Prompts
 
     public static readonly IReadOnlyList<PromptDef> All = new List<PromptDef>
     {
+        new("da-dove-comincio", "Da dove comincio?",
+            "Dice a che punto è il modello aperto e le prossime cose utili da fare, con la frase per chiederle.",
+            "Non so da dove cominciare: guidami." + Ground +
+            " 1) Guarda cosa conviene fare adesso sul modello aperto." +
+            " 2) Dimmi in due righe a che punto siamo: quanti test, quante interferenze aperte, quante gravi." +
+            " 3) Elenca le prossime due o tre cose utili, la più importante per prima: per ognuna il motivo in una riga e la frase esatta che posso scriverti per farla." +
+            " 4) Chiedimi da quale partire e fermati." +
+            " Se il programma di modellazione non risponde, non riprovare: dimmi cosa devo aprire, cioè il programma, poi un modello, e di controllare che ci sia il pannello Clash-MCP."),
+
         new("primo-controllo", "Primo controllo di un modello",
             "Guarda il modello aperto, propone i test di interferenza adatti e li lancia dopo il tuo sì.",
             "Fai il primo controllo delle interferenze di questo modello." + Ground +

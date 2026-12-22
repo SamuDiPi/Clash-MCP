@@ -155,8 +155,8 @@ if (-not $SenzaRevit) {
 }
 if ($Estensione) {
     Write-Host "3. Fai doppio clic su Clash-MCP.mcpb, in questa cartella: Claude Desktop chiede se installarlo."
-    Write-Host "4. Chiedi a Claude: 'Dimmi lo stato del modello aperto in Revit'."
+    Write-Host "4. Con un modello aperto in Revit, scrivi a Claude: 'Da dove comincio?'"
 } elseif (-not $SenzaClaude) {
     Write-Host "3. Chiudi del tutto Claude Desktop (anche dall'icona vicino all'orologio) e riaprilo."
-    Write-Host "4. Chiedi a Claude: 'Dimmi lo stato del modello aperto in Revit'."
+    Write-Host "4. Con un modello aperto in Revit, scrivi a Claude: 'Da dove comincio?'"
 }

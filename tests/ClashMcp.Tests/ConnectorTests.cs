@@ -69,6 +69,50 @@ public class ConnectorTests
         }
     }
 
+    // ---- guidance ------------------------------------------------------
+
+    [Fact]
+    public void The_register_says_what_is_worth_doing_now()
+    {
+        var source = new FakeSource();
+        var service = new ClashService(source, new FakeApprover());
+        var day0 = new DateTime(2026, 12, 1, 9, 0, 0, DateTimeKind.Utc);
+        DateTime now = day0;
+        service.Clock = () => now;
+
+        // An empty register has one thing to do, and it is the first check.
+        Assert.Equal("Primo controllo di un modello", Assert.Single(service.NextSteps()).Command);
+
+        service.SaveTest(new TestDefinition { Name = "pipes-beams", CategoriesA = { "Pipes" }, CategoriesB = { "Structural Framing" } });
+        Assert.Contains("mai stato lanciato", Assert.Single(service.NextSteps()).Why);
+
+        source.Next = new()
+        {
+            Raw(El(1, "Pipes"), El(101, "Structural Framing")),
+            Raw(El(2, "Fire Alarm Devices", part: "param:Mostra copertura"), El(102, "Structural Framing")),
+        };
+        service.RunTest("pipes-beams", 10);
+        List<string> commands = service.NextSteps().Select(s => s.Command).ToList();
+        Assert.Equal(new[] { "Togli le interferenze non reali", "Classifica le interferenze" }, commands);
+
+        (Rule rule, _) = service.ProposeRule(Rule(Severity.Critical, If("category", "eq", "Pipes", "a")), "assistant");
+        Assert.Contains(service.NextSteps(), s => s.Why.StartsWith("Una proposta aspetta"));
+        service.RequestRuleApproval(rule.Id);
+        Assert.Contains(service.NextSteps(), s => s.Command == "Prepara la riunione di coordinamento");
+
+        now = day0.AddDays(9);
+        NextStep first = service.NextSteps()[0];
+        Assert.Equal("Controllo settimanale", first.Command);
+        Assert.Contains("9 giorni", first.Why);
+
+        // Every command named in a step is one of the ready-made requests, and every step has a sentence to say.
+        Assert.All(service.NextSteps(), s =>
+        {
+            Assert.NotEqual("", s.Say);
+            Assert.True(s.Command.Length == 0 || Prompts.All.Any(p => p.Title == s.Command), s.Command);
+        });
+    }
+
     // ---- hints ---------------------------------------------------------
 
     [Fact]

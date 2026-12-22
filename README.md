@@ -52,12 +52,22 @@ Va usato uno solo dei due modi. Se `Installa.cmd` era già stato eseguito, prima
 
 Il pacchetto è stato creato e aperto come archivio, e il programma al suo interno risponde. Non è mai stato installato in Claude Desktop, e il manifesto non è stato controllato con lo strumento ufficiale del formato.
 
+## Da dove si comincia
+
+Chi apre Claude con il connettore non deve sapere niente. Con un modello aperto in Revit basta scrivere **«Da dove comincio?»**.
+
+- Claude legge lo stato del registro e risponde con le due o tre cose utili da fare in quel momento, ognuna con il motivo e la frase da scrivere per farla.
+- I suggerimenti cambiano con lo stato: senza test propone il primo controllo, con lanci vecchi di una settimana propone di rilanciarli, con interferenze senza gravità propone di classificarle, e così via.
+- Lo stesso elenco compare in Revit, nel pulsante Registro interferenze del pannello Clash-MCP.
+- Se Revit non è aperto, Claude dice cosa aprire.
+
 ## Comandi pronti
 
 Il server pubblica alcune richieste già scritte. In Claude Desktop compaiono nel menu del segno più, sotto il nome del server, e servono a chi non sa cosa chiedere.
 
 | Comando | Cosa fa |
 |---|---|
+| Da dove comincio? | Dice a che punto è il modello e cosa conviene fare adesso |
 | Primo controllo di un modello | Guarda il modello, propone i test adatti e li lancia dopo il sì |
 | Controllo settimanale | Rilancia tutti i test e dice cosa è cambiato |
 | Togli le interferenze non reali | Cerca raggi di copertura, coni di luce e zone di rispetto, e propone di escluderli |

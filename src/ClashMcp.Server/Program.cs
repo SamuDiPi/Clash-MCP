@@ -212,7 +212,11 @@ public sealed class McpServer
 
     const string Instructions =
         "Clash register of the model open in the modelling program. The geometry search is done by the program; " +
-        "you work on its results. Start with model_info, then list_groups rather than raw lists. " +
+        "you work on its results. The people who use it are not experts and often do not know what to ask: " +
+        "when the user greets you, asks what they can do or where to start, or gives no clear task, call what_next " +
+        "and offer its steps in plain words, each with the sentence to say; after finishing a task, say in one line what comes next. " +
+        "If the register is not reachable, tell the user what to open instead of trying again. " +
+        "For a task, start with model_info, then list_groups rather than raw lists. " +
         "Clashes with severity Unclassified are the ones no approved rule covers: look for shared causes among them " +
         "and propose rules with a clear engineering reason. You never approve rules or accept clashes yourself: " +
         "request_rule_approval and update_clashes(status=Approved) ask the user in the program. " +

@@ -83,6 +83,12 @@ public sealed class CategoryChange
     public int OpenNow { get; set; }
 }
 
+/// <summary>
+/// Something useful to do now, for a person who does not know what to ask: why, the ready-made
+/// request that does it (empty when there is none), and a sentence to say. Written for the person, in Italian.
+/// </summary>
+public sealed record NextStep(string Why, string Command, string Say);
+
 public sealed class GroupSummary
 {
     public string Key { get; set; } = "";
@@ -178,9 +184,63 @@ public sealed class ClashService
                 openBySeverity = BySeverity(_data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active)),
                 rulesApproved = _data.Rules.Count(r => r.State == RuleState.Approved),
                 rulesWaitingForApproval = _data.Rules.Count(r => r.State == RuleState.Proposed),
+                nextSteps = Steps(),
                 geometryExclusionsApproved = _data.Exclusions.Count(x => x.State == RuleState.Approved),
             };
         }
+    }
+
+    /// <summary>What is worth doing now, most useful first, read from the state of the register.</summary>
+    public List<NextStep> NextSteps()
+    {
+        Sync();
+        lock (_lock) return Steps();
+    }
+
+    List<NextStep> Steps()
+    {
+        var steps = new List<NextStep>();
+        if (_data.Tests.Count == 0)
+        {
+            steps.Add(new("Per questo modello non c'è ancora nessun test salvato.",
+                "Primo controllo di un modello", "Fai il primo controllo delle interferenze di questo modello."));
+            return steps;
+        }
+
+        int never = _data.Tests.Count(t => t.LastRun is null);
+        int days = never > 0 ? 0 : (int)(Clock() - _data.Tests.Min(t => t.LastRun!.Value)).TotalDays;
+        if (never > 0)
+            steps.Add(new(never == 1 ? "Un test salvato non è mai stato lanciato." : $"{never} test salvati non sono mai stati lanciati.",
+                "Controllo settimanale", "Lancia tutti i test salvati e dimmi cosa trovi."));
+        else if (days >= 7)
+            steps.Add(new($"L'ultimo lancio è di {days} giorni fa: il registro non sa cosa è cambiato da allora.",
+                "Controllo settimanale", "Rilancia tutti i test e dimmi cosa è cambiato."));
+
+        int waiting = _data.Rules.Count(r => r.State == RuleState.Proposed) + _data.Exclusions.Count(x => x.State == RuleState.Proposed);
+        if (waiting > 0)
+            steps.Add(new(waiting == 1 ? "Una proposta aspetta la tua decisione." : $"{waiting} proposte aspettano la tua decisione.",
+                "", "Mostrami le regole e le esclusioni in attesa di approvazione."));
+
+        List<Clash> open = _data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active).ToList();
+        int onParts = open.Count(c => c.A.Part is not null || c.B.Part is not null);
+        if (onParts > 0)
+            steps.Add(new($"{onParts} interferenze aperte cadono su una parte di un elemento che potrebbe non essere un oggetto: raggio di copertura, cono di luce, zona di rispetto.",
+                "Togli le interferenze non reali", "Cerca le interferenze che non sono reali e proponimi cosa escludere."));
+
+        int unclassified = open.Count(c => c.Severity == Severity.Unclassified);
+        if (unclassified > 0)
+            steps.Add(new($"{unclassified} interferenze aperte non hanno ancora una gravità.",
+                "Classifica le interferenze", "Aiutami a classificare le interferenze non classificate."));
+
+        int serious = open.Count(c => c.Severity >= Severity.Major);
+        if (serious > 0)
+            steps.Add(new($"{serious} interferenze aperte sono critiche o maggiori.",
+                "Prepara la riunione di coordinamento", "Prepara il riepilogo per la riunione di coordinamento."));
+
+        if (steps.Count == 0)
+            steps.Add(new(open.Count == 0 ? "Non ci sono interferenze aperte." : "Le interferenze aperte sono tutte classificate e nessuna è grave.",
+                "Controllo settimanale", "Rilancia i test dopo le prossime modifiche al modello."));
+        return steps;
     }
 
     static Dictionary<string, int> BySeverity(IEnumerable<Clash> clashes) =>

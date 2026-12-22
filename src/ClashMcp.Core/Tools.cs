@@ -37,6 +37,7 @@ public static class Tools
     /// <summary>Title and kind of every tool, in one place so that none is forgotten.</summary>
     static readonly Dictionary<string, (string Title, ToolKind Kind)> Meta = new()
     {
+        ["what_next"] = ("Da dove comincio", ToolKind.Read),
         ["model_info"] = ("Stato del modello", ToolKind.Read),
         ["list_tests"] = ("Elenco dei test", ToolKind.Read),
         ["save_test"] = ("Salva un test", ToolKind.Write),
@@ -99,6 +100,11 @@ public static class Tools
 
         return new List<ToolDef>
         {
+            new("what_next",
+                "What is worth doing now on the open model, most useful first, read from the state of its register: each step has the reason, the name of the ready-made request that does it, and a sentence the user can say. Call it when the user does not say what they want, greets you, asks what they can do or where to start, and after finishing a task, then offer the steps in plain words in the user's language. The texts are written for the user: pass them on, do not show tool names.",
+                Schema(new JsonObject()),
+                (s, a) => new { steps = s.NextSteps() }),
+
             new("model_info",
                 "The open model: title, levels, linked models, categories with element counts, and the state of its clash register. Start here.",
                 Schema(new JsonObject()),

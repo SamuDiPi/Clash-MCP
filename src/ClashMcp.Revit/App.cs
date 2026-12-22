@@ -83,6 +83,13 @@ public sealed class StatusCommand : IExternalCommand
                 text.AppendLine();
                 text.AppendLine($"Regole approvate: {rules.Count(r => r.State == RuleState.Approved)}, in attesa: {rules.Count(r => r.State == RuleState.Proposed)}");
                 text.AppendLine($"Geometrie escluse: {exclusions.Count(x => x.State == RuleState.Approved)}, in attesa: {exclusions.Count(x => x.State == RuleState.Proposed)}");
+                text.AppendLine();
+                text.AppendLine("Cosa chiedere adesso a Claude:");
+                foreach (NextStep step in service.NextSteps())
+                {
+                    text.AppendLine($"  • {step.Why}");
+                    text.AppendLine($"    «{step.Say}»");
+                }
             }
         }
         catch (InvalidOperationException e)
@@ -90,6 +97,7 @@ public sealed class StatusCommand : IExternalCommand
             text.AppendLine(e.Message);
         }
         text.AppendLine();
+        text.AppendLine("Se non sai cosa chiedere, scrivi a Claude: «Da dove comincio?»");
         text.AppendLine($"Canale per l'assistente: {App.PipeName}");
 
         new TaskDialog("Clash-MCP") { MainInstruction = "Registro delle interferenze", MainContent = text.ToString() }.Show();
