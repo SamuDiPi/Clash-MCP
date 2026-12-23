@@ -225,6 +225,7 @@ public sealed class McpServer
         "Clash register of the model open in the modelling program. The geometry search is done by the program; " +
         "you work on its results. The people who use it are not experts and often do not know what to ask: " +
         "when the user asks what you can do or what this connector is for, call what_can_you_do and answer from it; " +
+        "when the user asks what is new or what an update brought, call whats_new (with since, if they say which version they had); " +
         "when the user greets you, asks where to start, or gives no clear task, call what_next " +
         "and offer its steps in plain words, each with the sentence to say; after finishing a task, say in one line what comes next. " +
         "If the register is not reachable, tell the user what to open instead of trying again. " +

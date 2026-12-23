@@ -26,6 +26,8 @@ Clash-MCP è in prova (beta): viene corretta solo l'ultima versione. Per aggiorn
 - Pacchetti con vulnerabilità note o superati: `dotnet list package --vulnerable --include-transitive` e `dotnet list package --deprecated` devono dare zero.
 - Motore .NET del connettore: una generazione ancora supportata da Microsoft (oggi .NET 10, supportato fino a novembre 2028), all'ultimo aggiornamento disponibile quando il pacchetto viene creato. Il componente in Revit usa il .NET di Revit, aggiornato da Autodesk con Revit.
 - Prove automatiche superate e Autoprova in Revit superata.
+- Elenco dei componenti (SBOM, formato CycloneDX 1.6) scritto a ogni compilazione da `strumenti/sbom.ps1`: è nell'estensione e nel pacchetto pronto come `sbom.cdx.json`, e le prove su GitHub lo lasciano tra i risultati di ogni esecuzione. Serve a sapere subito se una vulnerabilità pubblicata riguarda Clash-MCP.
+- Le novità di ogni versione sono in [CHANGELOG.md](CHANGELOG.md), anche quelle che riguardano la sicurezza.
 
 ## Integrità degli aggiornamenti
 

@@ -39,6 +39,7 @@ public static class Tools
     {
         ["what_can_you_do"] = ("Cosa so fare", ToolKind.Read),
         ["what_next"] = ("Da dove comincio", ToolKind.Read),
+        ["whats_new"] = ("Cosa c'è di nuovo", ToolKind.Read),
         ["model_info"] = ("Stato del modello", ToolKind.Read),
         ["list_tests"] = ("Elenco dei test", ToolKind.Read),
         ["save_test"] = ("Salva un test", ToolKind.Write),
@@ -102,6 +103,9 @@ public static class Tools
             ? tool with { Title = meta.Title, Kind = meta.Kind }
             : throw new InvalidOperationException($"Tool '{tool.Name}' has no title and kind.");
 
+    /// <summary>Tools made only of fixed text, which the server answers itself, even with no Revit open.</summary>
+    public static readonly IReadOnlySet<string> Local = new HashSet<string> { "what_can_you_do", "whats_new" };
+
     // Declared after Meta: static fields are filled in the order they are written.
     public static readonly IReadOnlyList<ToolDef> All = Build().Select(Describe).ToList();
 
@@ -134,6 +138,13 @@ public static class Tools
                 "If the user rather asks where to start on their model, call what_next instead.",
                 Schema(new JsonObject()),
                 (s, a) => new { abilities = Capabilities.All, limits = Capabilities.Limits }),
+
+            new("whats_new",
+                "What is new in the installed version of Clash-MCP, in Italian, from its list of changes; with since, every version after that one up to the installed one. It needs no open model. " +
+                "Call it when the user asks what is new, what changed, what the update brought or what to try after updating. If they say which version they had, pass it as since. " +
+                "Answer in plain Italian: the version and its points, briefly, then offer to try one of them on the open model; do not name tools.",
+                Schema(Props(("since", Str("The version the user had before, like 0.8.0-beta.1. Leave out for the installed version only.")))),
+                (s, a) => Changelog.WhatsNew(a.Str("since"))),
 
             new("what_next",
                 "What is worth doing now on the open model, most useful first, read from the state of its register: each step has the reason, the name of the ready-made request that does it, and a sentence the user can say. Call it when the user does not say what they want, greets you, asks what they can do or where to start, and after finishing a task, then offer the steps in plain words in the user's language. The texts are written for the user: pass them on, do not show tool names.",

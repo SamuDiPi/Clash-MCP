@@ -33,6 +33,7 @@ if ($CartellaComponenti -eq "") { $CartellaComponenti = "$env:APPDATA\Autodesk\R
 $pronto = Join-Path $qui "pronto"
 $daPronto = Test-Path (Join-Path $pronto "versione.txt")
 $fileEstensione = Join-Path $qui "Clash-MCP.mcpb"
+$fileSbom = Join-Path $qui "sbom.cdx.json"
 $configClaude = "$env:APPDATA\Claude\claude_desktop_config.json"
 
 function Passo($testo) { Write-Host ""; Write-Host "== $testo" -ForegroundColor Cyan }
@@ -186,13 +187,18 @@ if ($daPronto) {
         # dritta nel file, cosi' PowerShell non ne cambia la codifica.
         Start-Process -FilePath $server -ArgumentList "--manifest" -RedirectStandardOutput "$lavoro\manifest.json" -NoNewWindow -Wait
         if (-not (Test-Path "$lavoro\manifest.json") -or (Get-Item "$lavoro\manifest.json").Length -eq 0) { Ferma "Il programma non ha scritto il manifesto dell'estensione." }
+        # L'elenco dei componenti (SBOM), dai dati di questa compilazione.
+        $global:LASTEXITCODE = 0
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $qui "strumenti\sbom.ps1") -Uscita $fileSbom -Radice $qui
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $fileSbom)) { Ferma "L'elenco dei componenti non e' stato creato: leggi il messaggio qui sopra." }
         # Con il programma vanno la licenza di Clash-MCP, gli avvisi sui componenti di terzi e la
         # licenza e gli avvisi del motore .NET che il programma contiene, presi dal .NET usato qui.
         $voci = @(
             @("$lavoro\manifest.json", "manifest.json"),
             @($server, "server/ClashMcp.Server.exe"),
             @((Join-Path $qui "LICENSE"), "LICENSE.txt"),
-            @((Join-Path $qui "THIRD-PARTY-NOTICES.txt"), "THIRD-PARTY-NOTICES.txt")
+            @((Join-Path $qui "THIRD-PARTY-NOTICES.txt"), "THIRD-PARTY-NOTICES.txt"),
+            @($fileSbom, "sbom.cdx.json")
         )
         $radiceNet = Split-Path -Parent (Get-Command dotnet).Source
         foreach ($nota in @("LICENSE.txt", "ThirdPartyNotices.txt")) {
@@ -271,6 +277,8 @@ if ($Pacchetto) {
             @((Join-Path $qui "THIRD-PARTY-NOTICES.txt"), "THIRD-PARTY-NOTICES.txt"),
             @((Join-Path $qui "SECURITY.md"), "SECURITY.md"),
             @((Join-Path $qui "PRIVACY.md"), "PRIVACY.md"),
+            @((Join-Path $qui "CHANGELOG.md"), "NOVITA.md"),
+            @($fileSbom, "sbom.cdx.json"),
             @((Join-Path $qui "LEGGIMI-pacchetto.txt"), "LEGGIMI.txt"),
             @($fileEstensione, "Clash-MCP.mcpb"),
             @((Join-Path $note "versione.txt"), "pronto/versione.txt")

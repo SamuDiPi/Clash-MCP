@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.9.0-beta.1, in prova.
+Versione 0.10.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
@@ -65,7 +65,7 @@ Se l'estensione non si apre da sola, in Claude Desktop si va in Impostazioni, Es
 
 ### Aggiornare
 
-Dove Clash-MCP c'è già, con Revit chiuso, basta un doppio clic su `Aggiorna.cmd`. Scarica l'ultima versione pubblicata da questa pagina, ne scrive l'impronta, la installa come la prima volta e alla fine apre l'estensione in Claude Desktop, da confermare. Registri, regole e impostazioni restano come sono.
+Dove Clash-MCP c'è già, con Revit chiuso, basta un doppio clic su `Aggiorna.cmd`. Scarica l'ultima versione pubblicata da questa pagina, ne scrive l'impronta, la installa come la prima volta e alla fine apre l'estensione in Claude Desktop, da confermare. Registri, regole e impostazioni restano come sono. Cosa è cambiato è scritto in [CHANGELOG.md](CHANGELOG.md), e a Claude basta chiedere «Cosa c'è di nuovo?».
 
 - Lavora in `%LOCALAPPDATA%\Clash-MCP\aggiornamento` e non tocca la cartella da cui lo lanci.
 - Per versione pubblicata si intende un'etichetta della repo come `v0.9.0-beta.1`. `Aggiorna.cmd` scarica quella più recente e controlla che la versione dentro l'archivio sia la stessa. Se non c'è ancora nessuna etichetta, scarica il ramo `main` e lo dice.
@@ -107,6 +107,7 @@ L'estensione pubblica alcune richieste già scritte. In Claude Desktop compaiono
 | Comando | Cosa fa |
 |---|---|
 | Da dove comincio? | Dice a che punto è il modello e cosa conviene fare adesso |
+| Cosa c'è di nuovo? | Le novità della versione installata, o di tutte quelle dopo la tua; risponde anche con Revit chiuso |
 | Primo controllo di un modello | Guarda il modello, propone i test adatti e li lancia dopo il sì |
 | Controllo settimanale | Rilancia tutti i test e dice cosa è cambiato |
 | Togli le interferenze non reali | Cerca raggi di copertura, coni di luce e zone di rispetto, e propone di escluderli |
@@ -480,6 +481,8 @@ I dati che l'assistente legge dal registro (nomi, parametri, note) vanno al serv
 ## Sicurezza
 
 Come segnalare una vulnerabilità e come è fatto il programma dal punto di vista della sicurezza: [SECURITY.md](SECURITY.md).
+
+Ogni compilazione scrive anche l'elenco dei componenti contenuti nel programma (SBOM, `sbom.cdx.json`, formato CycloneDX), con `strumenti/sbom.ps1` e senza programmi di terzi. Sta nell'estensione e nel pacchetto pronto; le prove su GitHub lo lasciano tra i risultati di ogni esecuzione.
 
 ## Licenza
 

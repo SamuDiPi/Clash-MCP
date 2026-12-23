@@ -30,3 +30,13 @@ jobs:
           $vecchi = dotnet list package --deprecated --include-transitive
           $vecchi
           if (($vuln -match 'has the following vulnerable packages') -or ($vecchi -match 'has the following deprecated packages')) { exit 1 }
+      - name: Elenco dei componenti (SBOM)
+        # Lo stesso PowerShell 5.1 con cui lo lancia installa.ps1.
+        shell: powershell
+        run: |
+          dotnet publish src/ClashMcp.Server -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:DebugType=none -o pubblicato --nologo
+          ./strumenti/sbom.ps1 -Uscita sbom.cdx.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sbom
+          path: sbom.cdx.json

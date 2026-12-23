@@ -112,7 +112,7 @@ public static class Sessions
 /// <summary>
 /// Decides which Revit receives each call of the assistant. With one Revit open it is that one; with
 /// more, the one the user chose, and until a choice is made the call is refused with the list.
-/// list_sessions and choose_session are answered here, without any Revit.
+/// list_sessions, choose_session and the fixed-text tools (Tools.Local) are answered here, without any Revit.
 /// </summary>
 public sealed class SessionRouter
 {
@@ -124,6 +124,8 @@ public sealed class SessionRouter
 
     public ToolAnswer Call(string tool, JsonElement args, Action<int, int>? progress)
     {
+        // Fixed text needs no Revit: the service is not used by these tools.
+        if (Tools.Local.Contains(tool)) return Answer(Tools.Call(null!, tool, args));
         List<SessionInfo> open = Sessions.List();
         if (tool == "list_sessions") return Answer(ListAnswer(open));
         if (tool == "choose_session")
@@ -162,5 +164,5 @@ public sealed class SessionRouter
 
     static object Shape(SessionInfo s, int number, bool inUse) => new { number, model = s.Model, revit = s.Revit, user = s.User, started = s.Started, inUse };
 
-    static ToolAnswer Answer(object value) => new(JsonSerializer.Serialize(value, Json.Options));
+    static ToolAnswer Answer(object? value) => new(JsonSerializer.Serialize(value, Json.Options));
 }

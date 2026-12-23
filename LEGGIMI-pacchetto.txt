@@ -62,6 +62,7 @@ TOGLIERLO
 
 
 Licenza MIT, vedi LICENSE.txt. Componenti di terzi: THIRD-PARTY-NOTICES.txt.
-Sicurezza: SECURITY.md. Dati e riservatezza: PRIVACY.md. Sorgenti: https://github.com/SamuDiPi/Clash-MCP
+Sicurezza: SECURITY.md. Dati e riservatezza: PRIVACY.md. Novità di ogni versione: NOVITA.md.
+Elenco dei componenti del programma (SBOM, formato CycloneDX): sbom.cdx.json. Sorgenti: https://github.com/SamuDiPi/Clash-MCP
 Progetto indipendente, non affiliato ad Autodesk. Revit è un marchio di Autodesk, Inc.,
 citato solo per indicare la compatibilità.

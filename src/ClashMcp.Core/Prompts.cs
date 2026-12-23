@@ -36,6 +36,7 @@ public static class Prompts
     public static readonly IReadOnlyDictionary<string, string> Fallback = new Dictionary<string, string>
     {
         ["riunione-di-coordinamento.dal"] = "l'ultima sessione di lavoro",
+        ["novita.da"] = "che non ricordo: dimmi solo le novità di quella installata",
         ["sostituisci-elementi.cosa"] = "alcuni elementi del modello",
         ["segnala-un-problema.cosa"] = "te lo descrivo",
         ["togli-i-falsi-clash.categorie"] = "le categorie dove di solito si trovano: rivelatori e dispositivi antincendio, apparecchi di illuminazione, dispositivi elettrici, attrezzature",
@@ -54,6 +55,13 @@ public static class Prompts
             "Cosa sai fare con il registro delle interferenze?" + Ground +
             " Raggruppa per argomento: per ognuno una riga su cosa fai e una o due frasi esatte che posso scriverti per chiederlo." +
             " Poi dimmi in poche righe cosa non fai. Alla fine chiedimi se voglio partire da qualcosa sul modello aperto."),
+
+        new("novita", "Cosa c'è di nuovo?",
+            "Dice cosa è cambiato nella versione installata di Clash-MCP e, se dici da quale arrivi, in tutte quelle in mezzo.",
+            "Cosa c'è di nuovo in Clash-MCP? Arrivo dalla versione ${arguments.da}." + Ground +
+            " Dimmi la versione installata e, per ogni versione nuova, le novità in poche righe, la più utile per prima." +
+            " Alla fine proponimi di provarne una sul modello aperto e fermati.",
+            new PromptArgument("da", "La versione che avevi prima, per esempio 0.8.0-beta.1. Vuoto: solo la versione installata.")),
 
         new("da-dove-comincio", "Da dove comincio?",
             "Dice a che punto è il modello aperto e le prossime cose utili da fare, con la frase per chiederle.",

@@ -6,4 +6,9 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- What is new in each version, read by the connector to answer "what is new?". -->
+    <EmbeddedResource Include="..\..\CHANGELOG.md" LogicalName="ClashMcp.Core.CHANGELOG.md" Link="CHANGELOG.md" />
+  </ItemGroup>
+
 </Project>

@@ -1,5 +1,7 @@
 # Il pacchetto per Claude Desktop creato dall'installatore
 *.mcpb
+# L'elenco dei componenti scritto dall'installatore a ogni compilazione
+/sbom.cdx.json
 # Il pacchetto pronto creato da Crea-pacchetto.cmd
 Clash-MCP-*.zip
 /pronto/

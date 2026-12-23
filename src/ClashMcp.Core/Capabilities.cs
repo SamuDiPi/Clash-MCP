@@ -13,6 +13,8 @@ public static class Capabilities
     {
         new("Per cominciare", "Dice a che punto è il modello aperto e le prossime cose utili da fare.",
             "Da dove comincio?", "Da dove comincio?"),
+        new("Per cominciare", "Dice cosa c'è di nuovo nella versione installata, o in tutte quelle uscite dopo la tua. Risponde anche con Revit chiuso.",
+            "Cosa c'è di nuovo?", "Cosa c'è di nuovo?"),
 
         new("Controlli", "Propone i controlli di interferenza adatti al modello, anche con i modelli collegati, e li lancia dopo il tuo sì.",
             "Fai un primo controllo del modello.", "Primo controllo di un modello"),
