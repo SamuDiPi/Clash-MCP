@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.8.0-beta.1, in prova.
+Versione 0.9.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
@@ -57,7 +57,7 @@ Il file fa tre cose:
 - compila il componente con le librerie del Revit installato e lo copia tra i componenti aggiuntivi dell'utente;
 - apre `Clash-MCP.mcpb`, così Claude Desktop chiede se installare l'estensione.
 
-L'installatore legge dal Revit installato quale .NET usa, perché cambia con gli aggiornamenti di Revit 2025: 8 nelle prime versioni, 10 dove la libreria di Revit è la 25.5. Compila il componente per quello, e se manca l'SDK .NET adatto lo installa con winget. Se la compilazione fallisce, gli errori restano nel file `installa-errori.txt` accanto a `Installa.cmd`.
+L'installatore legge dal Revit installato quale .NET usa, perché cambia con gli aggiornamenti di Revit 2025: 8 nelle prime versioni, 10 dove la libreria di Revit è la 25.5. Compila il componente per quello e il server per .NET 10; se manca l'SDK .NET 10 lo installa con winget. Se la compilazione fallisce, gli errori restano nel file `installa-errori.txt` accanto a `Installa.cmd`.
 
 Al primo avvio Revit chiede se caricare il componente, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
 
@@ -65,12 +65,15 @@ Se l'estensione non si apre da sola, in Claude Desktop si va in Impostazioni, Es
 
 ### Aggiornare
 
-Dove Clash-MCP c'è già, con Revit chiuso, basta un doppio clic su `Aggiorna.cmd`. Scarica l'ultima versione da questa pagina, la installa come la prima volta e alla fine apre l'estensione in Claude Desktop, da confermare. Registri, regole e impostazioni restano come sono.
+Dove Clash-MCP c'è già, con Revit chiuso, basta un doppio clic su `Aggiorna.cmd`. Scarica l'ultima versione pubblicata da questa pagina, ne scrive l'impronta, la installa come la prima volta e alla fine apre l'estensione in Claude Desktop, da confermare. Registri, regole e impostazioni restano come sono.
 
 - Lavora in `%LOCALAPPDATA%\Clash-MCP\aggiornamento` e non tocca la cartella da cui lo lanci.
+- Per versione pubblicata si intende un'etichetta della repo come `v0.9.0-beta.1`. `Aggiorna.cmd` scarica quella più recente e controlla che la versione dentro l'archivio sia la stessa. Se non c'è ancora nessuna etichetta, scarica il ramo `main` e lo dice.
+- L'impronta SHA-256 dell'archivio va confrontata con quella che chi ha preparato la versione pubblica sul canale dello studio. Per farlo controllare al programma: `Aggiorna.cmd -Impronta <impronta>`. Se non coincide non installa nulla.
+- `-Versione 0.9.0-beta.1` scarica una versione precisa, `-Ramo main` lo stato attuale del ramo.
 - Se Claude Desktop non sostituisce l'estensione, in Impostazioni, Estensioni si toglie Clash-MCP e si trascina lì il file `Clash-MCP.mcpb` di cui `Aggiorna.cmd` scrive il percorso; poi si chiude del tutto Claude Desktop e lo si riapre.
 - `Aggiorna.cmd` c'è dalla versione 0.4.0-beta.1: chi ha una versione precedente aggiorna l'ultima volta a mano, scaricando lo zip e facendo doppio clic su `Installa.cmd`.
-- Scarica ed esegue il codice di questa repo così com'è sul ramo `main`: va usato solo finché la repo resta sotto il controllo dello studio.
+- Scarica ed esegue il codice di questa repo: va usato solo finché la repo resta sotto il controllo dello studio.
 
 ### Creare il pacchetto pronto
 
@@ -80,7 +83,7 @@ Il componente si compila solo dove ci sono le librerie di Revit, quindi il pacch
 2. Con Revit chiuso, fai doppio clic su `Crea-pacchetto.cmd`. Installa tutto su quel computer, come `Installa.cmd`, e in più crea accanto a sé `Clash-MCP-<versione>.zip`.
 3. Apri Revit e premi Autoprova. Solo se è superata il pacchetto va dato ad altri.
 
-Dentro il pacchetto ci sono l'estensione, il componente compilato, l'installatore, la licenza e le istruzioni. Le librerie di Revit non ci sono: il componente usa quelle del Revit di chi lo installa. I programmi non sono firmati, e Windows o Revit possono mostrare un avviso.
+Dentro il pacchetto ci sono l'estensione, il componente compilato, l'installatore, la licenza, gli avvisi sui componenti di terzi, le note su sicurezza e riservatezza e le istruzioni. Le librerie di Revit non ci sono: il componente usa quelle del Revit di chi lo installa. I programmi non sono firmati, e Windows o Revit possono mostrare un avviso.
 
 Un pacchetto creato su un Revit che usa .NET 10 non funziona su un Revit 2025 più vecchio che usa ancora .NET 8: l'installatore se ne accorge e lo dice. Il contrario funziona.
 
@@ -461,21 +464,25 @@ Di solito questi solidi sono accesi e spenti da un parametro sì/no della famigl
 
 ## Compilare e provare
 
-Serve l'SDK .NET 8 o successivo.
+Serve l'SDK .NET 10 o successivo. Il server gira su .NET 10, che Microsoft segue con gli aggiornamenti di sicurezza fino a novembre 2028; il nucleo si compila anche per .NET 8, per i Revit 2025 che usano ancora quello. Le prove usano xunit.v3.
 
 ```
 dotnet build
 dotnet test
 ```
 
-A ogni modifica su GitHub le stesse prove vengono lanciate da sole (`.github/workflows/prove.yml`). Il componente per Revit resta fuori, perché lì le librerie di Revit non ci sono.
+A ogni modifica su GitHub le stesse prove vengono lanciate da sole (`.github/workflows/prove.yml`), insieme al controllo dei pacchetti con vulnerabilità note o non più seguiti. Il componente per Revit resta fuori, perché lì le librerie di Revit non ci sono.
 
 ## Riservatezza
 
-I dati che l'assistente legge dal registro (nomi, parametri, note) vanno al servizio che lo fornisce. Prima di usarlo su un modello di commessa va verificato che il contratto lo permetta.
+I dati che l'assistente legge dal registro (nomi, parametri, note) vanno al servizio che lo fornisce. Prima di usarlo su un modello di commessa va verificato che il contratto lo permetta. Quali dati tiene Clash-MCP, dove, per quanto e cosa resta da fare allo studio è scritto in [PRIVACY.md](PRIVACY.md).
+
+## Sicurezza
+
+Come segnalare una vulnerabilità e come è fatto il programma dal punto di vista della sicurezza: [SECURITY.md](SECURITY.md).
 
 ## Licenza
 
-MIT. Vedi [LICENSE](LICENSE).
+MIT. Vedi [LICENSE](LICENSE). I componenti di terzi e le loro licenze sono in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt); l'estensione porta con sé anche la licenza e gli avvisi del motore .NET, nella cartella `licenze`.
 
 Progetto indipendente, non affiliato ad Autodesk. Revit è un marchio di Autodesk, Inc., citato solo per indicare la compatibilità.

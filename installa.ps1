@@ -6,8 +6,8 @@
 # Lavora in due modi, e sceglie da solo:
 #   - dal pacchetto pronto (accanto a questo file c'e' la cartella "pronto"): copia il
 #     componente gia' compilato e usa l'estensione gia' fatta. Non serve nient'altro.
-#   - dai sorgenti: compila qui, con le librerie del Revit installato. Serve l'SDK .NET della
-#     generazione usata da quel Revit (8 oppure 10), che viene installato se manca. Con -Pacchetto crea anche il pacchetto pronto da dare
+#   - dai sorgenti: compila qui, con le librerie del Revit installato. Serve l'SDK .NET 10 (o
+#     quello piu' nuovo usato da Revit), che viene installato se manca. Con -Pacchetto crea anche il pacchetto pronto da dare
 #     agli altri: e' l'unico modo di farlo, perche' il componente si compila solo dove c'e' Revit.
 #
 # Si avvia con un doppio clic su Installa.cmd o su Crea-pacchetto.cmd.
@@ -136,26 +136,29 @@ if (-not $SenzaRevit) {
 }
 $netRevit = 8
 foreach ($r in $revit) { if ($r.Net -gt $netRevit) { $netRevit = $r.Net } }
+# Il connettore usa .NET 10, ancora seguito da Microsoft per la sicurezza; il componente usa il .NET
+# del Revit installato. Un SDK della generazione piu' alta compila per tutte e due.
+$netSdk = 10
+if ($netRevit -gt $netSdk) { $netSdk = $netRevit }
 
 if (-not $daPronto) {
     Passo "Strumenti di compilazione"
-    # Serve un SDK almeno della generazione del .NET di Revit: uno piu' nuovo compila anche per le precedenti.
     $sdk = $null
     if (Get-Command dotnet -ErrorAction SilentlyContinue) {
-        $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(\d+)\." -and [int]$Matches[1] -ge $netRevit }
+        $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(\d+)\." -and [int]$Matches[1] -ge $netSdk }
     }
     if (-not $sdk) {
-        Write-Host "Manca l'SDK .NET $netRevit di Microsoft: lo installo con winget (qualche minuto)."
+        Write-Host "Manca l'SDK .NET $netSdk di Microsoft: lo installo con winget (qualche minuto)."
         if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-            Ferma "Manca anche winget. Installa a mano l'SDK .NET $netRevit da https://dotnet.microsoft.com/download/dotnet/$netRevit.0 e ripeti."
+            Ferma "Manca anche winget. Installa a mano l'SDK .NET $netSdk da https://dotnet.microsoft.com/download/dotnet/$netSdk.0 e ripeti."
         }
-        winget install --id "Microsoft.DotNet.SDK.$netRevit" -e --accept-package-agreements --accept-source-agreements --disable-interactivity
+        winget install --id "Microsoft.DotNet.SDK.$netSdk" -e --accept-package-agreements --accept-source-agreements --disable-interactivity
         $env:Path = "$env:ProgramFiles\dotnet;$env:Path"
         $sdk = $null
         if (Get-Command dotnet -ErrorAction SilentlyContinue) {
-            $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(\d+)\." -and [int]$Matches[1] -ge $netRevit }
+            $sdk = (cmd /c "dotnet --list-sdks 2>nul") | Where-Object { $_ -match "^(\d+)\." -and [int]$Matches[1] -ge $netSdk }
         }
-        if (-not $sdk) { Ferma "L'SDK .NET $netRevit non si e' installato. Installalo a mano da https://dotnet.microsoft.com/download/dotnet/$netRevit.0 e ripeti." }
+        if (-not $sdk) { Ferma "L'SDK .NET $netSdk non si e' installato. Installalo a mano da https://dotnet.microsoft.com/download/dotnet/$netSdk.0 e ripeti." }
     }
     Write-Host "Presenti."
 }
@@ -183,7 +186,21 @@ if ($daPronto) {
         # dritta nel file, cosi' PowerShell non ne cambia la codifica.
         Start-Process -FilePath $server -ArgumentList "--manifest" -RedirectStandardOutput "$lavoro\manifest.json" -NoNewWindow -Wait
         if (-not (Test-Path "$lavoro\manifest.json") -or (Get-Item "$lavoro\manifest.json").Length -eq 0) { Ferma "Il programma non ha scritto il manifesto dell'estensione." }
-        Crea-Archivio $fileEstensione @(@("$lavoro\manifest.json", "manifest.json"), @($server, "server/ClashMcp.Server.exe"))
+        # Con il programma vanno la licenza di Clash-MCP, gli avvisi sui componenti di terzi e la
+        # licenza e gli avvisi del motore .NET che il programma contiene, presi dal .NET usato qui.
+        $voci = @(
+            @("$lavoro\manifest.json", "manifest.json"),
+            @($server, "server/ClashMcp.Server.exe"),
+            @((Join-Path $qui "LICENSE"), "LICENSE.txt"),
+            @((Join-Path $qui "THIRD-PARTY-NOTICES.txt"), "THIRD-PARTY-NOTICES.txt")
+        )
+        $radiceNet = Split-Path -Parent (Get-Command dotnet).Source
+        foreach ($nota in @("LICENSE.txt", "ThirdPartyNotices.txt")) {
+            $fileNota = Join-Path $radiceNet $nota
+            if (Test-Path $fileNota) { $voci += ,@($fileNota, "licenze/dotnet-$nota") }
+            else { Ferma "Manca il file $fileNota del .NET installato: serve per accompagnare il programma con la licenza del motore .NET." }
+        }
+        Crea-Archivio $fileEstensione $voci
     } finally {
         Remove-Item $lavoro -Recurse -Force -ErrorAction SilentlyContinue
     }
@@ -251,6 +268,9 @@ if ($Pacchetto) {
             @((Join-Path $qui "Disinstalla.cmd"), "Disinstalla.cmd"),
             @((Join-Path $qui "disinstalla.ps1"), "disinstalla.ps1"),
             @((Join-Path $qui "LICENSE"), "LICENSE.txt"),
+            @((Join-Path $qui "THIRD-PARTY-NOTICES.txt"), "THIRD-PARTY-NOTICES.txt"),
+            @((Join-Path $qui "SECURITY.md"), "SECURITY.md"),
+            @((Join-Path $qui "PRIVACY.md"), "PRIVACY.md"),
             @((Join-Path $qui "LEGGIMI-pacchetto.txt"), "LEGGIMI.txt"),
             @($fileEstensione, "Clash-MCP.mcpb"),
             @((Join-Path $note "versione.txt"), "pronto/versione.txt")

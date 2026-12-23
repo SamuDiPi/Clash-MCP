@@ -1,0 +1,33 @@
+Clash-MCP - avvisi su componenti di terzi
+=========================================
+
+Clash-MCP e' distribuito con licenza MIT (file LICENSE). Il suo codice sorgente non contiene
+codice di terzi e non usa librerie esterne: anche il PDF del verbale e' scritto dal programma.
+
+1. Motore .NET (Microsoft)
+--------------------------
+Il programma del connettore (server/ClashMcp.Server.exe, dentro Clash-MCP.mcpb) contiene il
+motore .NET, per funzionare senza che .NET sia installato.
+  Copyright (c) .NET Foundation and Contributors
+  Licenza MIT: https://github.com/dotnet/runtime/blob/main/LICENSE.TXT
+Il motore contiene a sua volta componenti di terzi, elencati negli avvisi di .NET. Quando il
+pacchetto viene creato, il testo della licenza e degli avvisi del .NET usato viene copiato
+nella cartella "licenze" del file Clash-MCP.mcpb (dotnet-LICENSE.txt e dotnet-ThirdPartyNotices.txt).
+
+2. Revit (Autodesk)
+-------------------
+Il componente per Revit usa le librerie RevitAPI.dll e RevitAPIUI.dll del Revit installato
+sul computer di chi lo usa. Non sono contenute in questo progetto ne' nei suoi pacchetti, e il
+loro uso e' regolato dalla licenza di Revit dell'utente.
+Progetto indipendente, non affiliato ad Autodesk. Revit e' un marchio di Autodesk, Inc.,
+citato solo per indicare la compatibilita'.
+
+3. Caratteri del PDF
+--------------------
+Il verbale in PDF nomina i caratteri standard Helvetica e Helvetica-Bold, che ogni lettore PDF
+fornisce: nessun file di caratteri e' contenuto nel PDF ne' nel programma.
+
+4. Solo per lo sviluppo (non distribuiti)
+-----------------------------------------
+Le prove automatiche usano xunit.v3 (licenza Apache 2.0, https://github.com/xunit/xunit), che
+viene scaricato da NuGet durante lo sviluppo e non entra nei pacchetti distribuiti.

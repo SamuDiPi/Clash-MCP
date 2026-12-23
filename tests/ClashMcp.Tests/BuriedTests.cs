@@ -55,7 +55,7 @@ public class BuriedTests
         one.NextAtEnd = two.Ref;
         two.NextAtStart = one.Ref;
         BuriedRun branch = Run(3, "Elettrico", 2500, 150, 0, 2500, 4000, 0); // leaves from the side of the first
-        Assert.Empty(Check(settings, one, two, branch).Where(f => f.Elements.Any(e => e.Id == 1)));
+        Assert.DoesNotContain(Check(settings, one, two, branch), f => f.Elements.Any(e => e.Id == 1));
     }
 
     [Fact]
