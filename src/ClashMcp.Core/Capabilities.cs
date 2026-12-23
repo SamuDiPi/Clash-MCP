@@ -47,6 +47,10 @@ public static class Capabilities
             "Imposta i nomi dei parametri dello studio."),
         new("Aiuto", "Prepara la segnalazione di un problema da incollare in chat, con versione, modello, ID e ultime righe del diario.",
             "Lo scavallo è venuto staccato: prepara la segnalazione.", "Segnala un problema"),
+        new("Soluzioni", "Tiene lo storico delle modifiche fatte con il connettore (spostamenti, scavalli, sostituzioni, parametri): chi, quando, cosa, quali ID.",
+            "Cosa è stato modificato questa settimana?"),
+        new("Soluzioni", "Annulla l'ultima modifica fatta con il connettore, anche dopo altre operazioni: lo scavallo torna un tratto dritto unito come prima, gli elementi tornano dove erano o con tipo, misura e valore di prima.",
+            "Annulla l'ultima modifica."),
         new("Soluzioni", "Nei modelli condivisi controlla chi tiene gli elementi e li prende in prestito a tuo nome solo quando confermi.",
             "Posso spostare questi elementi o li tiene qualcun altro?"),
 

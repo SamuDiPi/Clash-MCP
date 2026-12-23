@@ -111,6 +111,12 @@ public interface IModelSource
     /// and with the phase of the project. Views are never deleted.
     /// </summary>
     List<GroupViewResult> SaveViews(IReadOnlyList<GroupView> views);
+
+    /// <summary>Whether a change recorded in the history can still be undone: which elements are gone, what to look at. Nothing changes.</summary>
+    UndoCheck CheckUndo(UndoData undo);
+
+    /// <summary>Puts the model back as it was before the change, in one step of the modelling program.</summary>
+    UndoResult Undo(UndoData undo);
 }
 
 public sealed class SearchOptions
@@ -157,4 +163,5 @@ public interface IApprover
     Decision ConfirmParameter(ParameterOutcome outcome);
     Decision ConfirmParameterNames(StudioNames names);
     Decision ConfirmBuriedSettings(BuriedSettings settings);
+    Decision ConfirmUndo(UndoOutcome outcome);
 }

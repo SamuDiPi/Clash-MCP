@@ -164,7 +164,7 @@ public sealed class RevitApprover : IApprover
             text.AppendLine("I tratti, quello che è collegato in fondo e gli elementi che si spostano vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
         }
         text.AppendLine();
-        text.AppendLine("Lo scavallo si può annullare con Annulla di Revit, in un solo passo.");
+        text.AppendLine("Lo scavallo si può annullare con Annulla di Revit, in un solo passo, oppure anche più tardi chiedendo a Claude di annullare l'ultima modifica: resta nello storico.");
         return Ask("Creare questo scavallo?", text.ToString(), "Crea", "Non creare");
     }
 
@@ -185,9 +185,44 @@ public sealed class RevitApprover : IApprover
         if (o.Edit is { Shared: true })
             text.AppendLine("Gli elementi vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
         text.AppendLine();
-        text.AppendLine("Il cambio si può annullare con Annulla di Revit, in un solo passo.");
+        text.AppendLine("Il cambio si può annullare con Annulla di Revit, in un solo passo, oppure anche più tardi chiedendo a Claude di annullare l'ultima modifica: resta nello storico.");
         return Ask("Scrivere questo valore?", text.ToString(), "Scrivi", "Non scrivere");
     }
+
+    public Decision ConfirmUndo(UndoOutcome o)
+    {
+        ChangeRecord c = o.Change!;
+        var text = new StringBuilder();
+        text.AppendLine($"Modifica {c.Number}: {HistoryText.KindName(c.Kind)}");
+        text.AppendLine(c.Summary);
+        text.AppendLine($"Fatta da {c.By} il {c.At.ToLocalTime():dd/MM/yyyy HH:mm}");
+        text.AppendLine();
+        text.AppendLine(c.Kind switch
+        {
+            "move" => "Gli elementi tornano dove erano.",
+            "bypass" => $"I tratti e i raccordi dello scavallo vengono cancellati e l'elemento {c.Changed.FirstOrDefault()} torna dritto, unito come prima.",
+            "replace" => "Gli elementi riprendono il tipo e la misura di prima.",
+            "parameter" => "Gli elementi riprendono il valore di prima.",
+            _ => "",
+        });
+        if (c.Changed.Count > 0) text.AppendLine($"Elementi: {HistoryText.Ids(c.Changed.Concat(c.Created))}");
+        foreach (string w in o.Check?.Warnings ?? new()) text.AppendLine("• " + Plain(w));
+        if (o.Edit is { Shared: true })
+            text.AppendLine("Gli elementi vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
+        text.AppendLine();
+        text.AppendLine("Anche l'annullamento si può annullare con Annulla di Revit, in un solo passo.");
+        return Ask("Annullare questa modifica?", text.ToString(), "Annulla la modifica", "Lascia com'è");
+    }
+
+    /// <summary>The notes of the check, in Italian, for the person at the model.</summary>
+    static string Plain(string warning) => warning switch
+    {
+        _ when warning.StartsWith("The jump becomes") => "Lo scavallo torna un tratto dritto; se erano più pezzi in linea, torna un pezzo solo con i parametri del primo.",
+        _ when warning.StartsWith("If the elements were changed") => "Se dopo questa modifica gli elementi sono stati cambiati a mano, controlla il risultato.",
+        _ when warning.StartsWith("Some elements had no value") => "Alcuni elementi prima non avevano un valore: su quelli un numero non può tornare vuoto e resta com'è.",
+        _ when warning.StartsWith("The old type") => "Un tipo di prima non c'è più nel modello: quell'elemento resta com'è.",
+        _ => warning,
+    };
 
     public Decision ConfirmParameterNames(StudioNames n)
     {
@@ -239,7 +274,7 @@ public sealed class RevitApprover : IApprover
         if (o.Edit is { Shared: true })
             text.AppendLine("Gli elementi vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
         text.AppendLine();
-        text.AppendLine("La sostituzione si può annullare con Annulla di Revit, in un solo passo.");
+        text.AppendLine("La sostituzione si può annullare con Annulla di Revit, in un solo passo, oppure anche più tardi chiedendo a Claude di annullare l'ultima modifica: resta nello storico.");
         return Ask("Sostituire questi elementi?", text.ToString(), "Sostituisci", "Non sostituire");
     }
 
@@ -287,7 +322,7 @@ public sealed class RevitApprover : IApprover
             text.AppendLine("La prova è stata calcolata senza toccare il modello: gli elementi ospitati o collegati non nominati qui non sono stati considerati.");
         }
         text.AppendLine();
-        text.AppendLine("Lo spostamento si può annullare con Annulla di Revit, in un solo passo.");
+        text.AppendLine("Lo spostamento si può annullare con Annulla di Revit, in un solo passo, oppure anche più tardi chiedendo a Claude di annullare l'ultima modifica: resta nello storico.");
         return Ask(many ? $"Spostare questi {elements.Count} elementi?" : "Spostare questo elemento?", text.ToString(), "Sposta", "Non spostare");
     }
 

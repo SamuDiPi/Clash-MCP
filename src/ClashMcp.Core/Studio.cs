@@ -97,6 +97,9 @@ public sealed class ParameterResult
     public List<long> Changed { get; set; } = new();
     /// <summary>"id: reason".</summary>
     public List<string> Failed { get; set; } = new();
+    /// <summary>How to undo this change: kept by the register in its history, never sent to the assistant.</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore]
+    public UndoData? Undo { get; set; }
 }
 
 public sealed class ParameterOutcome
@@ -106,6 +109,8 @@ public sealed class ParameterOutcome
     public ParameterPlan Plan { get; set; } = new();
     public EditStatus? Edit { get; set; }
     public bool Applied { get; set; }
+    /// <summary>The number of the change in the history, when it was made.</summary>
+    public int? Record { get; set; }
     public string? UserDecision { get; set; }
     public ParameterResult? Done { get; set; }
 }

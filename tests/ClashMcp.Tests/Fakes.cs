@@ -103,7 +103,11 @@ sealed class FakeSource : IModelSource
     public BypassResult Bypass(BypassRequest request)
     {
         Jumped = request;
-        return new BypassResult { Segments = { 901, 902, 903, 904 }, Fittings = { 911, 912, 913, 914 }, Copied = { "Workset", "Impianto" }, NotCopied = { "Coperchio → 911" } };
+        return new BypassResult
+        {
+            Segments = { 901, 902, 903, 904 }, Fittings = { 911, 912, 913, 914 }, Copied = { "Workset", "Impianto" }, NotCopied = { "Coperchio → 911" },
+            Undo = new UndoData { Kind = "bypass", Piece = request.Id, Tail = 904, Remove = new() { 901, 902, 903, 904, 911, 912, 913, 914 }, Stays = new double[3], End = new double[3] },
+        };
     }
 
     public List<TypeInfo> Types = new();
@@ -124,7 +128,11 @@ sealed class FakeSource : IModelSource
     public ParameterResult SetParameter(SetParameterRequest request, int limit)
     {
         ParamWritten = request;
-        return new ParameterResult { Changed = Param.ToChange.ToList() };
+        return new ParameterResult
+        {
+            Changed = Param.ToChange.ToList(),
+            Undo = new UndoData { Kind = "parameter", Parameter = request.Name, Values = Param.ToChange.Select(id => new ParameterUndoItem { Id = id, Storage = "String", Text = "prima" }).ToList() },
+        };
     }
 
     public BuriedModel Buried = new();
@@ -141,6 +149,25 @@ sealed class FakeSource : IModelSource
 
     public ElementInfo? GetElement(ElementRef element) =>
         Next.SelectMany(c => new[] { c.A, c.B }).FirstOrDefault(e => e.Id == element.Id && e.Document == element.Document);
+
+    /// <summary>Elements that are no longer in the model, and the undos done.</summary>
+    public HashSet<long> Gone = new();
+    public List<UndoData> Undone = new();
+
+    public UndoCheck CheckUndo(UndoData undo)
+    {
+        var check = new UndoCheck { Warnings = { "If the elements were changed by hand after this change, check the result." } };
+        foreach (long id in undo.Needed().Distinct())
+            if (Gone.Contains(id)) check.Missing.Add(id);
+            else check.Touched.Add(id);
+        return check;
+    }
+
+    public UndoResult Undo(UndoData undo)
+    {
+        Undone.Add(undo);
+        return new UndoResult { Restored = undo.Needed().Take(1).ToList(), Removed = undo.Kind == "bypass" ? undo.Remove!.ToList() : new() };
+    }
 
     public ColorResult ColorView(IReadOnlyList<ElementColor> colors, IReadOnlyList<ElementRef> previous)
     {
@@ -187,6 +214,8 @@ sealed class FakeApprover : IApprover
     public Decision ConfirmReplace(ReplaceOutcome outcome) { Asked++; LastSwap = outcome; return Answer; }
     public Decision ConfirmParameter(ParameterOutcome outcome) { Asked++; return Answer; }
     public Decision ConfirmParameterNames(StudioNames names) { Asked++; return Answer; }
+    public UndoOutcome? LastUndo;
+    public Decision ConfirmUndo(UndoOutcome outcome) { Asked++; LastUndo = outcome; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public int LastRulesAsked;

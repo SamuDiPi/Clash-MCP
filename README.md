@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.6.0-beta.1, in prova.
+Versione 0.7.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
@@ -131,9 +131,18 @@ Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocc
 - uno scavallo con uno scostamento troppo piccolo: deve essere alzato al minimo per i raccordi e restare unito;
 - lo spostamento di un tratto con quello che gli è collegato: i raccordi devono seguirlo e restare collegati;
 - il cambio di larghezza e di tipo di una passerella;
-- la scrittura di un valore su un parametro.
+- la scrittura di un valore su un parametro;
+- l'annullamento di ognuna di queste modifiche come lo fa lo storico: lo scavallo torna un tratto dritto della lunghezza di prima e unito alla curva in fondo, il tratto spostato torna giù, tipo, larghezza e parametro tornano come prima.
 
-Ogni prova dice bene o ERRORE per conto suo, e alla fine tutto viene annullato: il modello non cambia. Conviene lanciarla dopo ogni aggiornamento e in un progetto piccolo, perché la ricerca controlla anche i modelli generici già presenti. Non prova ancora le fasi, gli spazi di rispetto e la sostituzione con una famiglia di un'altra categoria, che richiedono famiglie particolari.
+Poi prova le viste e il resto:
+
+- una vista 3D nuova prende fase e filtro delle fasi della vista aperta (se la vista aperta non ha una fase, la prova viene saltata: aprire una pianta e rilanciare);
+- la vista viene tagliata intorno a un elemento e l'elemento viene colorato;
+- la vista di un gruppo viene creata e poi aggiornata senza doppioni;
+- se nel modello ci sono due famiglie a punto di categorie diverse, un elemento viene sostituito con l'altra famiglia e poi rimesso com'era;
+- il verbale viene scritto in PDF.
+
+Ogni prova dice bene o ERRORE per conto suo, e alla fine tutto viene annullato: il modello non cambia. Conviene lanciarla dopo ogni aggiornamento e in un progetto piccolo, perché la ricerca controlla anche i modelli generici già presenti. Non prova ancora gli spazi di rispetto.
 
 ## Cosa sa fare la ricerca
 
@@ -239,6 +248,21 @@ L'assistente può scrivere lo stesso valore su un parametro di molti elementi in
 Alcune funzioni cercano un parametro per nome: le regole base sulla posa (tubi in traccia o incassati), le reti interrate (che parametro distingue una rete dall'altra), la resistenza al fuoco di pareti e solai, i parametri che uno scavallo copia sui nuovi raccordi. Di partenza i nomi sono **Impianto** e **Posa**, la resistenza al fuoco è quella standard di Revit e i parametri dello scavallo sono quelli della tabella sopra, riconosciuti dalle parole del nome.
 
 Se nello studio si chiamano diversamente, si chiede a Claude di **impostare i nomi dei parametri dello studio**: li conferma chi sta in Revit e valgono per tutti i modelli di quel computer (il file è `%APPDATA%\Clash-MCP\nomi-parametri.json` e si può copiare sugli altri computer).
+
+## Storico delle modifiche
+
+Ogni modifica fatta con il connettore (spostamento, scavallo, sostituzione, cambio di parametro, annullamento) viene scritta nello storico del registro: numero, chi, quando, cosa, gli ID cambiati, creati e cancellati. Si chiede per esempio «Cosa è stato modificato questa settimana?» o «Chi ha toccato l'elemento 123456?». Le modifiche fatte a mano in Revit non ci sono. Il verbale ha una sezione con le modifiche del periodo. Lo storico tiene le ultime 1000 modifiche.
+
+## Annullare l'ultima modifica
+
+«Annulla l'ultima modifica» rimette il modello com'era prima dell'ultima modifica fatta con il connettore, anche se nel frattempo hai fatto altro in Revit, dopo la conferma nella finestra di Revit:
+
+- **spostamento**: gli elementi tornano dove erano;
+- **scavallo**: tratti e raccordi dello scavallo vengono cancellati, il tratto torna dritto e viene riunito a quello che c'era dopo; se lo scavallo prendeva più pezzi in fila, tornano un pezzo solo con i parametri del primo;
+- **sostituzione**: gli elementi riprendono tipo e misura di prima; con una famiglia di un'altra categoria viene rimesso un elemento della famiglia di prima, con un ID nuovo;
+- **parametro**: ogni elemento riprende il suo valore di prima.
+
+Si annulla un passo alla volta, dall'ultimo indietro. Se un elemento della modifica non c'è più, l'annullamento viene rifiutato e non cambia niente. Se gli elementi sono stati cambiati a mano dopo la modifica, conviene controllare il risultato. Subito dopo una modifica resta comunque possibile anche Annulla di Revit.
 
 ## Segnalare un problema
 

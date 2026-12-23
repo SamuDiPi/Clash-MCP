@@ -88,6 +88,9 @@ public static class Tools
         ["export_report"] = ("Verbale di coordinamento", ToolKind.Write),
         ["color_view"] = ("Colora la vista delle interferenze", ToolKind.Write),
         ["save_group_views"] = ("Salva una vista per gruppo", ToolKind.Write),
+        ["list_history"] = ("Storico delle modifiche", ToolKind.Read),
+        ["try_undo"] = ("Prova ad annullare l'ultima modifica", ToolKind.Read),
+        ["apply_undo"] = ("Annulla l'ultima modifica", ToolKind.Destructive),
     };
 
     static ToolDef Describe(ToolDef tool) =>
@@ -594,6 +597,32 @@ public static class Tools
                     };
                 }),
 
+            new("list_history",
+                "The changes made to the model through the register, the newest first: number, kind (move, bypass, replace, parameter, undo), what was done, who and when, the ids changed, made and deleted, whether it was undone and whether it can be. Changes made by hand in Revit are not in it.",
+                Schema(Props(
+                    ("since", Str("Only changes from this date, e.g. 2026-12-14.")),
+                    ("kind", Str("Only this kind: move, bypass, replace, parameter or undo.")),
+                    ("element", Num("Only changes that touched this element id.")),
+                    ("limit", Num("How many, default 50.")))),
+                (s, a) => s.ListHistory(ParseDate(a.Str("since")), a.Str("kind"), a.Number("element") is double e ? (long)e : null, (int)(a.Number("limit") ?? 50))
+                           .Select(r => new
+                           {
+                               number = r.Number, kind = r.Kind, summary = r.Summary, by = r.By, at = r.At,
+                               changed = r.Changed, created = r.Created.Count > 0 ? r.Created : null, deleted = r.Deleted.Count > 0 ? r.Deleted : null,
+                               undone = r.Undone ? true : (bool?)null, undoneBy = r.UndoneBy, undoneAt = r.UndoneAt, undoOf = r.UndoOf,
+                               canUndo = r.Kind != "undo" && !r.Undone && r.Undo is not null,
+                           }).ToList()),
+
+            new("try_undo",
+                "What undoing the last change made through the register would do: which change it is, whether its elements are still there, what to look at. Nothing changes. Only the last change not yet undone can be undone; to go back further, undo one at a time.",
+                Schema(Props(("number", Num("The number of the change, from list_history, to be sure it is the last one. Optional.")))),
+                (s, a) => UndoShape(s.TryUndo(a.Number("number") is double n ? (int)n : null))),
+
+            new("apply_undo",
+                "Undoes the last change made through the register, after the person at the model agrees in the Revit dialog: a move goes back, a jump becomes a straight piece again, a replaced element gets its old type and size, a parameter its old value. The undo is written in the history. Only the last change can be undone. Tell the user what was undone and what to check.",
+                Schema(Props(("number", Num("The number of the change, from list_history or try_undo. Optional, to be sure it is the last one.")))),
+                (s, a) => UndoShape(s.ApplyUndo(a.Number("number") is double n ? (int)n : null))),
+
             new("save_group_views",
                 "Saves a 3D view in the model for each main group of open clashes (not negligible, the worst first, then the largest): the same groups and the same names as the report, like 'Clash-MCP - Tubazioni ... (12345)'. Each view is cut around the elements of its group and takes the phase and the phase filter of the project. A view with the same name is updated; views are never deleted, also when their group is solved: tell the user they can delete those by hand.",
                 Schema(Props(
@@ -605,6 +634,19 @@ public static class Tools
     }
 
     // ---- shapes ----------------------------------------------------------
+
+    static object UndoShape(UndoOutcome o) => new
+    {
+        change = o.Change is ChangeRecord c ? new { number = c.Number, kind = c.Kind, summary = c.Summary, by = c.By, at = c.At } : null,
+        refused = o.Refused,
+        missing = o.Check?.Missing.Count > 0 ? o.Check.Missing : null,
+        warnings = o.Check?.Warnings.Count > 0 ? o.Check.Warnings : null,
+        edit = o.Edit,
+        applied = o.Applied,
+        userDecision = o.UserDecision,
+        done = o.Done,
+        record = o.Record,
+    };
 
     static object Brief(Clash c) => new
     {

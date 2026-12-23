@@ -233,6 +233,7 @@ public sealed class McpServer
         "For a jump prefer direction (or auto) with clearanceMm asked to the user over an offset you pick. " +
         "Look up the studio's parameter names with get_parameter_names before using a parameter by name. " +
         "When the user says something went wrong, offer report_problem. " +
+        "Every change made through the connector goes in the history (list_history), with who, when and the ids. To undo, use try_undo then apply_undo: only the last change not yet undone can be undone, one at a time, after the yes in Revit; changes made by hand in Revit are not in the history. " +
         "To write one value on many elements use try_set_parameter and apply_set_parameter. " +
         "To change elements into another type of the same category, or straight pieces into another size, use list_types, try_replace and apply_replace; the user picks the type and the size. " +
         "Buried networks are checked on distances, depth, slope and stretches between chambers with check_buried, after the user gave the limits: never propose those values yourself. " +

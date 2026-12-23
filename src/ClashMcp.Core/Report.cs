@@ -29,6 +29,9 @@ public sealed class ReportData
     public List<string> Waiting { get; set; } = new();
     public OpeningList? Openings { get; set; }
     public Dictionary<string, int> Buried { get; set; } = new();
+    /// <summary>Changes made to the model through the register in the period, the newest first, and how many in all.</summary>
+    public List<ChangeRecord> History { get; set; } = new();
+    public int HistoryTotal { get; set; }
 }
 
 public sealed class ReportTest
@@ -210,6 +213,19 @@ public static class ReportWriter
             foreach (ReportGroup g in d.Groups.Where(g => g.Picture is not null))
                 h.Append("<figure><img alt=\"\" src=\"data:image/jpeg;base64,").Append(Convert.ToBase64String(g.Picture!)).Append("\"><figcaption>")
                  .Append(E(g.Label)).Append(" · ").Append(g.Count).Append(" interferenze · ").Append(E(SeverityName(g.Worst).ToLowerInvariant())).Append("</figcaption></figure>\n");
+        }
+
+        // ---- changes made to the model
+        if (d.History.Count > 0)
+        {
+            h.Append("<h2>Modifiche al modello</h2>\n<p>").Append(d.HistoryTotal).Append(" modifiche fatte con Clash-MCP nel periodo.</p>\n")
+             .Append("<table><tr><th class=\"n\">N.</th><th>Data</th><th>Chi</th><th>Tipo</th><th>Cosa</th><th>Elementi (ID)</th></tr>\n");
+            foreach (ChangeRecord r in d.History)
+                h.Append("<tr><td class=\"n\">").Append(r.Number).Append("</td><td>").Append(Day(r.At)).Append("</td><td>").Append(E(r.By)).Append("</td><td>")
+                 .Append(E(HistoryText.KindName(r.Kind))).Append(r.Undone ? " (annullata)" : "").Append("</td><td>").Append(E(r.Summary)).Append("</td><td>")
+                 .Append(E(HistoryText.Ids(r.Changed.Concat(r.Created)))).Append("</td></tr>\n");
+            h.Append("</table>\n");
+            if (d.HistoryTotal > d.History.Count) h.Append("<p class=\"meta\">Sono le ultime ").Append(d.History.Count).Append(": lo storico completo si chiede a Claude.</p>\n");
         }
 
         // ---- openings

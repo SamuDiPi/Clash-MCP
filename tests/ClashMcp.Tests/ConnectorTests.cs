@@ -507,6 +507,86 @@ public class ConnectorTests
         await host;
     }
 
+    // ---- history and undo ----------------------------------------------
+
+    [Fact]
+    public void Every_change_goes_in_the_history_and_the_last_one_can_be_undone_step_by_step()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo tray = El(1, "Pipes"), beam = El(10, "Structural Framing");
+        source.Next = new() { Raw(tray, beam) };
+        service.RunTest("pipes-beams", 10);
+        Assert.Equal("There is no change made through the register to undo.", service.TryUndo().Refused);
+
+        // Three changes: a move, a jump, a parameter.
+        Assert.True(service.ApplyMove("pipes-beams", new[] { new ElementRef("", 1) }, 0, 0, 200).Applied);
+        source.Jump = new BypassPlan { Kind = "cableTray", LengthMm = 3000, RiseMm = 300, Touched = { 1 } };
+        Assert.True(service.ApplyBypass("pipes-beams", 1, new ElementRef("", 10), 0, 0, 300).Applied);
+        source.Param = new ParameterPlan { ToChange = { 1, 2 }, Kind = "String" };
+        ParameterOutcome written = service.ApplySetParameter(new SetParameterRequest { Ids = { 1, 2 }, Name = "Posa", Value = "a vista" });
+        Assert.Equal(3, written.Record);
+
+        List<ChangeRecord> history = service.ListHistory();
+        Assert.Equal(new[] { "parameter", "bypass", "move" }, history.Select(h => h.Kind));
+        Assert.All(history, h => Assert.Equal("tester", h.By));
+        Assert.Contains("z 200 mm", history[2].Summary);
+        Assert.Equal(new long[] { 901, 902, 903, 904, 911, 912, 913, 914 }, history[1].Created);
+        Assert.Single(service.ListHistory(kind: "bypass"));
+        Assert.Equal(3, service.ListHistory(element: 1).Count);
+        Assert.Single(service.ListHistory(element: 912));
+
+        // Only the last one, and only after the yes in Revit.
+        int asked = approver.Asked;
+        Assert.Contains("number 3", service.TryUndo(2).Refused);
+        UndoOutcome tried = service.TryUndo();
+        Assert.Equal((3, (string?)null), (tried.Change!.Number, tried.Refused));
+        Assert.Empty(source.Undone);
+        approver.Answer = Decision.Later;
+        Assert.False(service.ApplyUndo().Applied);
+        Assert.Empty(source.Undone);
+        Assert.False(service.ListHistory()[0].Undone);
+        approver.Answer = Decision.Approved;
+        UndoOutcome undone = service.ApplyUndo(3);
+        Assert.True(undone.Applied);
+        Assert.Equal(asked + 2, approver.Asked);
+        Assert.Equal("parameter", source.Undone.Single().Kind);
+        Assert.Equal("prima", source.Undone[0].Values![0].Text);
+
+        // The undo is in the history, and the next one goes back to the jump.
+        history = service.ListHistory();
+        Assert.Equal(("undo", 3), (history[0].Kind, history[0].UndoOf!.Value));
+        Assert.True(history.Single(h => h.Number == 3).Undone);
+        Assert.Equal(2, service.TryUndo().Change!.Number);
+
+        // An element of the jump was deleted by hand: refused, and nothing is asked.
+        source.Gone.Add(912);
+        asked = approver.Asked;
+        UndoOutcome refused = service.ApplyUndo();
+        Assert.False(refused.Applied);
+        Assert.Contains("912", refused.Refused);
+        Assert.Equal(asked, approver.Asked);
+        source.Gone.Clear();
+
+        Assert.True(service.ApplyUndo().Applied);
+        Assert.Equal(new long[] { 901, 902, 903, 904, 911, 912, 913, 914 }, service.ListHistory()[0].Deleted);
+        Assert.True(service.ApplyUndo().Applied);    // the move
+        Assert.Equal(-200, source.Undone[^1].DzMm);
+        Assert.NotNull(service.TryUndo().Refused);   // nothing left
+
+        // The history is kept with the register.
+        Assert.Contains("\"history\"", File.ReadAllText(source.StorePath));
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void How_to_undo_is_never_sent_to_the_assistant()
+    {
+        var result = new BypassResult { Segments = { 1 }, Undo = new UndoData { Kind = "bypass", Piece = 7 } };
+        string json = System.Text.Json.JsonSerializer.Serialize(result, Json.Options);
+        Assert.DoesNotContain("Piece", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("undo", json, StringComparison.OrdinalIgnoreCase);
+    }
+
     // ---- workshared models ---------------------------------------------
 
     [Fact]

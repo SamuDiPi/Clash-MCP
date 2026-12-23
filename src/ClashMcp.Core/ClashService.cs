@@ -53,6 +53,8 @@ public sealed class MoveOutcome
     public int Remaining { get; set; }
     public List<string>? Warnings { get; set; }
     public bool Applied { get; set; }
+    /// <summary>The number of the change in the history, when it was made.</summary>
+    public int? Record { get; set; }
     public string? UserDecision { get; set; }
     /// <summary>Set in a workshared model: the worksets of the elements and who holds them.</summary>
     public EditStatus? Edit { get; set; }
@@ -1016,6 +1018,8 @@ public sealed class ClashService
         {
             _source.Move(moved, dxMm, dyMm, dzMm);
             outcome.Applied = true;
+            outcome.Record = Record("move", $"Spostati {moved.Count} elementi di {Mm(dxMm, dyMm, dzMm)} (test {testName})",
+                outcome.Moved, null, null, new UndoData { Kind = "move", Moved = outcome.Moved.ToList(), DxMm = -dxMm, DyMm = -dyMm, DzMm = -dzMm });
         }
         return outcome;
     }
@@ -1154,6 +1158,10 @@ public sealed class ClashService
         {
             outcome.Built = _source.Bypass(request);
             outcome.Applied = true;
+            BypassResult b = outcome.Built;
+            string over = string.Join(", ", new[] { obstacle }.Concat(moreObstacles ?? Array.Empty<ElementRef>()).Select(o => o.Document.Length == 0 ? o.Id.ToString() : $"{o.Document}:{o.Id}"));
+            outcome.Record = Record("bypass", $"Scavallo dell'elemento {id} sopra {over}: {b.Segments.Count} tratti e {b.Fittings.Count} raccordi nuovi",
+                new[] { id }.Concat(b.Carried), b.Segments.Concat(b.Fittings), b.Removed, b.Undo);
         }
         return outcome;
     }
@@ -1239,6 +1247,13 @@ public sealed class ClashService
         {
             outcome.Built = _source.Replace(request, MaxReplaced);
             outcome.Applied = outcome.Built.Changed.Count > 0;
+            if (outcome.Applied)
+            {
+                string what = outcome.ToType is TypeInfo to ? "nel tipo " + to.Label() : "nella misura " + Size(request);
+                List<long> made = outcome.Built.NewIds.Select(s => long.TryParse(s.Split('→').Last().Trim(), out long n) ? n : 0).Where(n => n > 0).ToList();
+                outcome.Record = Record("replace", $"Cambiati {outcome.Built.Changed.Count} elementi {what}",
+                    outcome.NewFamily ? Array.Empty<long>() : outcome.Built.Changed, made, outcome.NewFamily ? outcome.Built.Changed : null, outcome.Built.Undo);
+            }
         }
         return outcome;
     }
@@ -1284,7 +1299,105 @@ public sealed class ClashService
         {
             outcome.Done = _source.SetParameter(request, MaxReplaced);
             outcome.Applied = outcome.Done.Changed.Count > 0;
+            if (outcome.Applied)
+                outcome.Record = Record("parameter", $"Scritto «{request.Name}» = «{request.Value}» su {outcome.Done.Changed.Count} elementi",
+                    outcome.Done.Changed, null, null, outcome.Done.Undo);
         }
+        return outcome;
+    }
+
+    // ---- history and undo -------------------------------------------
+
+    /// <summary>The history keeps the last changes only: older ones go.</summary>
+    public const int MaxHistory = 1000;
+
+    static string Mm(double dx, double dy, double dz) =>
+        string.Join(", ", new[] { ("x", dx), ("y", dy), ("z", dz) }.Where(p => p.Item2 != 0).Select(p => $"{p.Item1} {p.Item2.ToString("0.#", CultureInfo.InvariantCulture)} mm"));
+
+    static string Size(ReplaceRequest r) => r.DiameterMm is double d ? $"Ø {d:0} mm" : $"{r.WidthMm:0} x {r.HeightMm:0} mm".Replace(" x  mm", " mm");
+
+    /// <summary>Writes a change in the history and gives its number.</summary>
+    int Record(string kind, string summary, IEnumerable<long>? changed, IEnumerable<long>? created, IEnumerable<long>? deleted, UndoData? undo, int? undoOf = null)
+    {
+        lock (_lock)
+        {
+            var record = new ChangeRecord
+            {
+                Number = _data.NextChangeNumber++, Kind = kind, Summary = summary, By = _approver.UserName, At = Clock(),
+                Changed = changed?.Distinct().ToList() ?? new(), Created = created?.Distinct().ToList() ?? new(), Deleted = deleted?.Distinct().ToList() ?? new(),
+                Undo = undo, UndoOf = undoOf,
+            };
+            _data.History.Add(record);
+            if (_data.History.Count > MaxHistory) _data.History.RemoveRange(0, _data.History.Count - MaxHistory);
+            Save();
+            Log.Write($"storico {record.Number}: {HistoryText.KindName(kind)}, {summary}");
+            return record.Number;
+        }
+    }
+
+    /// <summary>The changes made through the register, the newest first, optionally from a date, of one kind or on one element.</summary>
+    public List<ChangeRecord> ListHistory(DateTime? since = null, string? kind = null, long? element = null, int limit = 50)
+    {
+        Sync();
+        lock (_lock)
+            return _data.History.Where(r => (since is null || r.At >= since) && (kind is null || r.Kind == kind) &&
+                                            (element is null || r.Changed.Contains(element.Value) || r.Created.Contains(element.Value) || r.Deleted.Contains(element.Value)))
+                                .OrderByDescending(r => r.Number).Take(Math.Clamp(limit, 1, 500)).ToList();
+    }
+
+    /// <summary>The last change not yet undone: the only one that can be undone, so that undoing goes back step by step.</summary>
+    ChangeRecord? LastUndoable() => _data.History.LastOrDefault(r => r.Kind != "undo" && !r.Undone);
+
+    /// <summary>What undoing the last change would do. Nothing changes in the model.</summary>
+    public UndoOutcome TryUndo(int? number = null)
+    {
+        Sync();
+        ChangeRecord? last;
+        lock (_lock) last = LastUndoable();
+        var outcome = new UndoOutcome { Change = last };
+        if (last is null) { outcome.Refused = "There is no change made through the register to undo."; return outcome; }
+        if (number is int n && n != last.Number)
+        {
+            outcome.Refused = $"Only the last change can be undone, and that is number {last.Number}: undo it first, then {n}.";
+            return outcome;
+        }
+        if (last.Undo is null)
+        {
+            outcome.Refused = "This change cannot be undone by the register: use Undo in Revit, or put it back by hand.";
+            return outcome;
+        }
+        outcome.Check = _source.CheckUndo(last.Undo);
+        if (outcome.Check.Missing.Count > 0)
+            outcome.Refused = $"Elements {HistoryText.Ids(outcome.Check.Missing)} are no longer in the model: they were changed after. Put it back by hand.";
+        else
+        {
+            EditStatus edit = _source.EditState(outcome.Check.Touched.Select(id => new ElementRef("", id)).ToList());
+            outcome.Edit = edit.Shared ? edit : null;
+        }
+        return outcome;
+    }
+
+    /// <summary>Undoes the last change after the person at the model agrees, and writes the undo in the history.</summary>
+    public UndoOutcome ApplyUndo(int? number = null)
+    {
+        UndoOutcome outcome = TryUndo(number);
+        if (outcome.Refused is not null) return outcome;
+        if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
+        ChangeRecord change = outcome.Change!;
+        Decision decision = _approver.ConfirmUndo(outcome);
+        outcome.UserDecision = decision.ToString();
+        if (decision != Decision.Approved) return outcome;
+
+        outcome.Done = _source.Undo(change.Undo!);
+        outcome.Applied = true;
+        lock (_lock)
+        {
+            change.Undone = true;
+            change.UndoneBy = _approver.UserName;
+            change.UndoneAt = Clock();
+        }
+        List<long> made = outcome.Done.NewIds.Select(s => long.TryParse(s.Split('→').Last().Trim(), out long id) ? id : 0).Where(id => id > 0).ToList();
+        outcome.Record = Record("undo", $"Annullata la modifica {change.Number}: {change.Summary}", outcome.Done.Restored, made, outcome.Done.Removed, null, change.Number);
         return outcome;
     }
 
@@ -1599,6 +1712,10 @@ public sealed class ClashService
                 clashShots.AddRange(data.ToDecide.Take(MaxClashPictures).Select(k => (k, Elements(new[] { k }))));
             data.Links = open.SelectMany(k => new[] { k.A.Document, k.B.Document }).Where(m => m.Length > 0)
                              .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(m => m, StringComparer.OrdinalIgnoreCase).ToList();
+            DateTime from = changes?.Since ?? Clock().AddDays(-7);
+            List<ChangeRecord> period = _data.History.Where(r => r.At >= from).OrderByDescending(r => r.Number).ToList();
+            data.HistoryTotal = period.Count;
+            data.History = period.Take(20).ToList();
             data.Waiting.AddRange(_data.Rules.Where(r => r.State == RuleState.Proposed).Select(r => $"Regola «{r.Name}»: {r.Reason}"));
             data.Waiting.AddRange(_data.Exclusions.Where(x => x.State == RuleState.Proposed).Select(x => $"Esclusione di geometria {x.Id}: {x.Reason}"));
             List<(string Test, string Group, List<Clash> Clashes)> main = MainGroups(null, 15);

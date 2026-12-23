@@ -248,6 +248,19 @@ public static class ReportPdf
             }
         }
 
+        // ---- changes made to the model
+        if (d.History.Count > 0)
+        {
+            o.Heading("Modifiche al modello");
+            o.Paragraph($"{d.HistoryTotal} modifiche fatte con Clash-MCP nel periodo.");
+            o.Table(new[] { "N.", "Data", "Chi", "Tipo", "Cosa", "Elementi (ID)" }, new double[] { 26, 56, 64, 72, 190, 110 },
+                new[] { true, false, false, false, false, false },
+                d.History.Select(r => (new[] { r.Number.ToString(CultureInfo.InvariantCulture), Day(r.At), r.By, HistoryText.KindName(r.Kind) + (r.Undone ? " (annullata)" : ""),
+                                               r.Summary, HistoryText.Ids(r.Changed.Concat(r.Created)) }, ((byte, byte, byte)?)null)));
+            if (d.HistoryTotal > d.History.Count)
+                o.Paragraph($"Sono le ultime {d.History.Count}: lo storico completo si chiede a Claude.", Small, color: Gray);
+        }
+
         // ---- openings
         if (d.Openings is { Total: > 0 } holes)
         {

@@ -954,7 +954,7 @@ public sealed class RevitModelSource : IModelSource
             if (c.ConnectorType == ConnectorType.End) yield return c;
     }
 
-    static Connector EndAt(Element e, XYZ point) =>
+    internal static Connector EndAt(Element e, XYZ point) =>
         EndConnectors(e).OrderBy(c => c.Origin.DistanceTo(point)).FirstOrDefault()
         ?? throw new InvalidOperationException($"Element {e.Id.Value} has no end to join.");
 
@@ -1273,13 +1273,13 @@ public sealed class RevitModelSource : IModelSource
         var result = new BypassResult();
         var segments = new List<MEPCurve>();
         var fittings = new List<FamilyInstance>();
+        MEPCurve? tail = null;
         using var transaction = new Transaction(doc, "Clash-MCP: scavallo");
         transaction.Start();
         try
         {
             MEPCurve up = CopyAs(doc, jump, jump.A, jump.B), top = CopyAs(doc, jump, jump.B, jump.C), down = CopyAs(doc, jump, jump.C, jump.D);
             segments.AddRange(new[] { up, top, down });
-            MEPCurve tail;
             if (jump.Last is MEPCurve last)
             {
                 // Several pieces in line: the first and the last stay and are cut back, with what is joined
@@ -1351,6 +1351,13 @@ public sealed class RevitModelSource : IModelSource
             throw new InvalidOperationException("Revit did not accept the jump, and nothing was changed.");
         result.Segments = segments.Select(s => s.Id.Value).ToList();
         result.Fittings = fittings.Select(f => f.Id.Value).ToList();
+        // To undo: the new pieces, the fittings and the last piece go, the first piece runs again from P0 to P1.
+        result.Undo = new UndoData
+        {
+            Kind = "bypass", Piece = piece.Id.Value, Tail = tail!.Id.Value,
+            Remove = result.Segments.Concat(result.Fittings).Append(tail.Id.Value).Distinct().ToList(),
+            Stays = Xyz(jump.P0), End = Xyz(jump.P1), Carried = result.Carried.ToList(), Aside = Xyz(jump.Aside),
+        };
         Log.Write($"scavallo: {result.Segments.Count} tratti e {result.Fittings.Count} raccordi nuovi, {result.Copied.Count} parametri mantenuti, {result.NotCopied.Count} non scritti");
         return result;
     }
@@ -1557,9 +1564,14 @@ public sealed class RevitModelSource : IModelSource
         Element? target = type is null ? null : doc.GetElement(type);
         bool newFamily = target is FamilySymbol other && elements.Count > 0 && other.Category?.Id.Value != elements[0].Category?.Id.Value;
         var after = new List<(long Old, Element Now)>(); // where the values are written back
+        var undo = new List<ReplaceUndoItem>();
         foreach (Element e in elements)
         {
             long old = e.Id.Value;
+            var item = new ReplaceUndoItem { Id = old, TypeId = e.GetTypeId().Value };
+            if (r.ChangesSize && e is MEPCurve sized)
+                foreach ((BuiltInParameter bip, _) in SizeOf(sized, r))
+                    if (sized.get_Parameter(bip) is Parameter now) item.Sizes.Add(new SizeValue { Parameter = (int)bip, Value = now.AsDouble() });
             try
             {
                 if (newFamily)
@@ -1568,6 +1580,8 @@ public sealed class RevitModelSource : IModelSource
                     result.NewIds.Add($"{old} → {made.Id.Value}");
                     result.Changed.Add(old);
                     after.Add((old, made));
+                    item.Id = made.Id.Value;
+                    undo.Add(item);
                     continue;
                 }
                 if (type is not null && e.GetTypeId().Value != type.Value)
@@ -1587,6 +1601,7 @@ public sealed class RevitModelSource : IModelSource
                 }
                 result.Changed.Add(old);
                 after.Add((old, e));
+                undo.Add(item);
             }
             catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
             {
@@ -1608,6 +1623,7 @@ public sealed class RevitModelSource : IModelSource
             }
             if (!newFamily && joined.Count > 0 && !joined.IsSubsetOf(JoinedOwners(e))) result.Disconnected.Add(e.Id.Value);
         }
+        result.Undo = new UndoData { Kind = "replace", Replaced = undo };
     }
 
     /// <summary>
@@ -1668,6 +1684,185 @@ public sealed class RevitModelSource : IModelSource
         doc.Delete(old.Id);
         return made;
     }
+
+    // ---- undoing a change of the history -------------------------------------
+
+    static double[] Xyz(XYZ p) => new[] { p.X, p.Y, p.Z };
+    static XYZ Point(double[]? a) => a is { Length: 3 } ? new XYZ(a[0], a[1], a[2]) : throw new InvalidOperationException("the history has no point for this change");
+
+    internal static ParameterUndoItem ValueOf(long id, Parameter p) => p.StorageType switch
+    {
+        StorageType.String => new ParameterUndoItem { Id = id, Storage = "String", Text = p.AsString(), HadValue = p.HasValue },
+        StorageType.Integer => new ParameterUndoItem { Id = id, Storage = "Integer", Number = p.AsInteger(), HadValue = p.HasValue },
+        StorageType.Double => new ParameterUndoItem { Id = id, Storage = "Double", Number = p.AsDouble(), HadValue = p.HasValue },
+        StorageType.ElementId => new ParameterUndoItem { Id = id, Storage = "ElementId", Number = p.AsElementId()?.Value ?? -1, HadValue = p.HasValue },
+        _ => new ParameterUndoItem { Id = id, Storage = "None", HadValue = false },
+    };
+
+    /// <summary>What an undo needs and touches. Reads only.</summary>
+    internal static UndoCheck CheckUndoIn(Document doc, UndoData u)
+    {
+        var check = new UndoCheck();
+        foreach (long id in u.Needed().Distinct())
+            if (doc.GetElement(new ElementId(id)) is null) check.Missing.Add(id);
+            else check.Touched.Add(id);
+        if (u.Kind == "bypass" && doc.GetElement(new ElementId(u.Tail)) is MEPCurve tail && u.End is not null)
+            foreach (Connector c in JoinedAt(tail, Point(u.End)))
+                if (!check.Touched.Contains(c.Owner.Id.Value)) check.Touched.Add(c.Owner.Id.Value);
+        if (u.Kind == "replace")
+            foreach (ReplaceUndoItem item in u.Replaced ?? new())
+            {
+                if (doc.GetElement(new ElementId(item.TypeId)) is null) check.Warnings.Add($"The old type {item.TypeId} of element {item.Id} is no longer in the model: that element stays as it is.");
+                if (doc.GetElement(new ElementId(item.Id)) is Element e)
+                    foreach (long id in JoinedOwners(e)) if (!check.Touched.Contains(id)) check.Touched.Add(id);
+            }
+        if (u.Kind == "parameter" && (u.Values ?? new()).Any(v => !v.HadValue && v.Storage != "String"))
+            check.Warnings.Add("Some elements had no value before: a number cannot go back to empty, so on those the value stays.");
+        if (u.Kind == "bypass")
+            check.Warnings.Add("The jump becomes one straight piece again; if there were several pieces in line, they come back as one, with the parameters of the first.");
+        check.Warnings.Add("If the elements were changed by hand after this change, check the result.");
+        return check;
+    }
+
+    /// <summary>Puts the model back as before the change. Must run inside a transaction.</summary>
+    internal static UndoResult UndoIn(Document doc, UndoData u)
+    {
+        var result = new UndoResult();
+        switch (u.Kind)
+        {
+            case "move":
+            {
+                List<ElementId> ids = (u.Moved ?? new()).Select(id => new ElementId(id)).Where(id => doc.GetElement(id) is not null).ToList();
+                if (ids.Count > 0) ElementTransformUtils.MoveElements(doc, ids, FeetVector(u.DxMm, u.DyMm, u.DzMm));
+                result.Restored.AddRange(ids.Select(id => id.Value));
+                break;
+            }
+            case "bypass":
+            {
+                var piece = doc.GetElement(new ElementId(u.Piece)) as MEPCurve ?? throw new InvalidOperationException($"the piece {u.Piece} is no longer in the model");
+                var tail = doc.GetElement(new ElementId(u.Tail)) as MEPCurve ?? throw new InvalidOperationException($"the piece {u.Tail} is no longer in the model");
+                XYZ stays = Point(u.Stays), end = Point(u.End);
+                // What comes after the jump is joined to the last piece: it is let go and joined again to the first one.
+                var beyond = new List<(long Owner, XYZ At)>();
+                Connector tailEnd = EndAt(tail, end);
+                foreach (Connector other in JoinedAt(tail, end))
+                {
+                    beyond.Add((other.Owner.Id.Value, other.Origin));
+                    tailEnd.DisconnectFrom(other);
+                }
+                if (u.Aside is not null)
+                    foreach (long id in u.Carried ?? new())
+                        if (doc.GetElement(new ElementId(id)) is not null)
+                        {
+                            ElementTransformUtils.MoveElement(doc, new ElementId(id), Point(u.Aside).Negate());
+                            result.Restored.Add(id);
+                        }
+                List<ElementId> remove = (u.Remove ?? new()).Where(id => id != u.Piece).Select(id => new ElementId(id)).Where(id => doc.GetElement(id) is not null).ToList();
+                ICollection<ElementId> gone = doc.Delete(remove);
+                result.Removed.AddRange(remove.Select(id => id.Value));
+                foreach (long id in u.Carried ?? new())
+                    if (gone.Any(g => g.Value == id)) { result.Failed.Add($"{id}: it was fixed on the raised part and went with it; place it again by hand"); result.Restored.Remove(id); }
+                doc.Regenerate();
+                CutBack(piece, stays, end);
+                doc.Regenerate();
+                Connector mine = EndAt(piece, end);
+                foreach ((long owner, XYZ at) in beyond)
+                {
+                    Connector? free = doc.GetElement(new ElementId(owner)) is Element o && ConnectorsOf(o) is ConnectorSet set
+                        ? set.Cast<Connector>().Where(c => !c.IsConnected).OrderBy(c => c.Origin.DistanceTo(at)).FirstOrDefault(c => c.Origin.DistanceTo(at) < 5 / FeetToMm)
+                        : null;
+                    try
+                    {
+                        if (free is null) throw new InvalidOperationException("no free end there");
+                        mine.ConnectTo(free);
+                    }
+                    catch (Exception e) when (e is InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
+                    {
+                        result.Reconnect.Add(owner);
+                    }
+                }
+                result.Restored.Insert(0, piece.Id.Value);
+                break;
+            }
+            case "replace":
+            {
+                var items = (u.Replaced ?? new()).Where(i => doc.GetElement(new ElementId(i.Id)) is not null && doc.GetElement(new ElementId(i.TypeId)) is not null).ToList();
+                foreach (var group in items.GroupBy(i => (i.TypeId, Category: doc.GetElement(new ElementId(i.Id))?.Category?.Id.Value)))
+                {
+                    List<Element> elements = group.Select(i => doc.GetElement(new ElementId(i.Id))).ToList();
+                    var back = new ReplaceResult();
+                    ChangeAll(doc, elements, new ReplaceRequest { Ids = group.Select(i => i.Id).ToList(), TypeId = group.Key.TypeId }, back);
+                    result.Restored.AddRange(back.Changed);
+                    result.NewIds.AddRange(back.NewIds);
+                    result.Failed.AddRange(back.Failed);
+                    result.Reconnect.AddRange(back.Reconnect.Where(id => !result.Reconnect.Contains(id)));
+                }
+                foreach (ReplaceUndoItem item in items.Where(i => i.Sizes.Count > 0))
+                {
+                    if (doc.GetElement(new ElementId(item.Id)) is not Element e) continue;
+                    foreach (SizeValue s in item.Sizes)
+                    {
+                        Parameter? p = e.get_Parameter((BuiltInParameter)s.Parameter);
+                        if (p is null || p.IsReadOnly) { result.Failed.Add($"{item.Id}: its old size cannot be written"); break; }
+                        p.Set(s.Value);
+                    }
+                }
+                break;
+            }
+            case "parameter":
+            {
+                foreach (ParameterUndoItem v in u.Values ?? new())
+                {
+                    if (doc.GetElement(new ElementId(v.Id)) is not Element e || e.LookupParameter(u.Parameter ?? "") is not Parameter p || p.IsReadOnly)
+                    {
+                        result.Failed.Add($"{v.Id}: the parameter is no longer there or cannot be written");
+                        continue;
+                    }
+                    bool done = v.Storage switch
+                    {
+                        "String" => p.Set(v.Text ?? ""),
+                        "Integer" when v.HadValue => p.Set((int)(v.Number ?? 0)),
+                        "Double" when v.HadValue => p.Set(v.Number ?? 0),
+                        "ElementId" when v.HadValue => p.Set(new ElementId((long)(v.Number ?? -1))),
+                        _ => false,
+                    };
+                    if (done) result.Restored.Add(v.Id);
+                    else result.Failed.Add($"{v.Id}: it had no value before");
+                }
+                break;
+            }
+            default:
+                throw new InvalidOperationException($"a change of kind '{u.Kind}' cannot be undone");
+        }
+        return result;
+    }
+
+    public UndoCheck CheckUndo(UndoData undo) => _bridge.Run(app => CheckUndoIn(ActiveDoc(app), undo));
+
+    public UndoResult Undo(UndoData undo) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        UndoCheck check = CheckUndoIn(doc, undo);
+        if (check.Missing.Count > 0) throw new InvalidOperationException($"Elements {string.Join(", ", check.Missing.Take(10))} are no longer in the model: nothing was changed.");
+        Borrow(doc, check.Touched.Select(id => new ElementId(id)).ToList(), "un annullamento");
+        UndoResult result;
+        using var transaction = new Transaction(doc, "Clash-MCP: annullamento");
+        transaction.Start();
+        try
+        {
+            result = UndoIn(doc, undo);
+        }
+        catch (Exception e) when (e is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
+        {
+            transaction.RollBack();
+            Log.Error("annullamento", e);
+            throw new InvalidOperationException("Revit could not undo the change, and nothing was changed: " + e.Message);
+        }
+        if (transaction.Commit() != TransactionStatus.Committed)
+            throw new InvalidOperationException("Revit did not accept the undo, and nothing was changed.");
+        Log.Write($"annullamento ({undo.Kind}): {result.Restored.Count} rimessi, {result.Removed.Count} tolti, {result.Failed.Count} no");
+        return result;
+    });
 
     // ---- writing a parameter on many elements ------------------------------
 
@@ -1733,6 +1928,7 @@ public sealed class RevitModelSource : IModelSource
         Borrow(doc, targets.Select(e => e.Id).ToList(), "un cambio di parametro");
 
         var result = new ParameterResult();
+        var before = new List<ParameterUndoItem>();
         using var transaction = new Transaction(doc, "Clash-MCP: cambio di parametro");
         transaction.Start();
         foreach (Element e in targets)
@@ -1740,7 +1936,8 @@ public sealed class RevitModelSource : IModelSource
             try
             {
                 Parameter p = e.LookupParameter(r.Name);
-                if (WriteText(p, r.Value)) result.Changed.Add(e.Id.Value);
+                ParameterUndoItem old = ValueOf(e.Id.Value, p);
+                if (WriteText(p, r.Value)) { result.Changed.Add(e.Id.Value); before.Add(old); }
                 else result.Failed.Add($"{e.Id.Value}: the value does not fit this parameter");
             }
             catch (Autodesk.Revit.Exceptions.ApplicationException ex)
@@ -1756,6 +1953,7 @@ public sealed class RevitModelSource : IModelSource
         if (transaction.Commit() != TransactionStatus.Committed)
             throw new InvalidOperationException("Revit did not accept the change, and nothing was written.");
         Log.Write($"cambio di parametro: {result.Changed.Count} elementi, {result.Failed.Count} no");
+        result.Undo = new UndoData { Kind = "parameter", Parameter = r.Name, Values = before };
         return result;
     });
 
@@ -2356,7 +2554,7 @@ public sealed class RevitModelSource : IModelSource
     });
 
     /// <summary>The box of the elements in host coordinates, and those of them that are in the host model.</summary>
-    static (Box Box, List<ElementId> HostIds) Frame(List<ModelPart> parts, IReadOnlyList<ElementRef> elements)
+    internal static (Box Box, List<ElementId> HostIds) Frame(List<ModelPart> parts, IReadOnlyList<ElementRef> elements)
     {
         Box box = Box.Empty;
         var hostIds = new List<ElementId>();
@@ -2372,7 +2570,7 @@ public sealed class RevitModelSource : IModelSource
     }
 
     /// <summary>Cuts the view around the box, with about half a metre all around.</summary>
-    static void Cut(View3D view, Box box)
+    internal static void Cut(View3D view, Box box)
     {
         box = box.Grow(1.5); // feet
         view.IsSectionBoxActive = true;
@@ -2393,7 +2591,7 @@ public sealed class RevitModelSource : IModelSource
     Color? ColorOf(Document doc, ElementId id) => _coloredIn == doc.Title && _colors.TryGetValue(id.Value, out Color? c) ? c : null;
 
     /// <summary>The look of a coloured element: lines and faces of the colour, faces filled solid.</summary>
-    static OverrideGraphicSettings Colored(Color c, ElementId? solid)
+    internal static OverrideGraphicSettings Colored(Color c, ElementId? solid)
     {
         var o = new OverrideGraphicSettings();
         o.SetProjectionLineColor(c);
@@ -2407,7 +2605,7 @@ public sealed class RevitModelSource : IModelSource
         return o;
     }
 
-    static ElementId? SolidFill(Document doc) =>
+    internal static ElementId? SolidFill(Document doc) =>
         new FilteredElementCollector(doc).OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>()
             .FirstOrDefault(f => f.GetFillPattern().IsSolidFill)?.Id;
 
@@ -2452,10 +2650,18 @@ public sealed class RevitModelSource : IModelSource
     public List<GroupViewResult> SaveViews(IReadOnlyList<GroupView> views) => _bridge.Run(app =>
     {
         Document doc = ActiveDoc(app);
-        List<ModelPart> parts = Parts(doc, true);
-        var results = new List<GroupViewResult>();
         using var transaction = new Transaction(doc, "Clash-MCP: viste dei gruppi");
         transaction.Start();
+        List<GroupViewResult> results = SaveViewsIn(doc, views);
+        transaction.Commit();
+        return results;
+    });
+
+    /// <summary>Creates or updates the views of the groups. Must run inside a transaction.</summary>
+    internal static List<GroupViewResult> SaveViewsIn(Document doc, IReadOnlyList<GroupView> views)
+    {
+        List<ModelPart> parts = Parts(doc, true);
+        var results = new List<GroupViewResult>();
         List<View3D> all = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>().Where(v => !v.IsTemplate).ToList();
         foreach (GroupView g in views)
         {
@@ -2479,9 +2685,8 @@ public sealed class RevitModelSource : IModelSource
                 results.Add(new GroupViewResult { Name = g.Name, Outcome = "refused" });
             }
         }
-        transaction.Commit();
         return results;
-    });
+    }
 
     /// <summary>
     /// Draws the shown elements with thick red edges in the view of the register, so that they stand out
@@ -2506,7 +2711,7 @@ public sealed class RevitModelSource : IModelSource
     }
 
     /// <summary>A picture of the view as a file image, or null when the program could not make it.</summary>
-    static ViewImage? Picture(Document doc, View3D view, ImageKind kind)
+    internal static ViewImage? Picture(Document doc, View3D view, ImageKind kind)
     {
         string dir = Path.Combine(Path.GetTempPath(), "clash-mcp-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -2548,7 +2753,7 @@ public sealed class RevitModelSource : IModelSource
     };
 
     /// <summary>The phase and the phase filter of a view of the model, or null when it has none.</summary>
-    static (ElementId Phase, ElementId Filter)? PhaseOf(View v)
+    internal static (ElementId Phase, ElementId Filter)? PhaseOf(View v)
     {
         if (v.IsTemplate || !ModelViews.Contains(v.ViewType)) return null;
         ElementId? phase = v.get_Parameter(BuiltInParameter.VIEW_PHASE)?.AsElementId();
@@ -2563,7 +2768,7 @@ public sealed class RevitModelSource : IModelSource
     /// from the view the person is looking at; when that is the view of the register itself, a new view
     /// takes the pair most used among the other views and an existing one keeps what it has.
     /// </summary>
-    static void MatchPhase(Document doc, View3D view, bool isNew)
+    internal static void MatchPhase(Document doc, View3D view, bool isNew)
     {
         try
         {
@@ -2587,7 +2792,7 @@ public sealed class RevitModelSource : IModelSource
         }
     }
 
-    static View3D CreateView(Document doc, string name = ViewName)
+    internal static View3D CreateView(Document doc, string name = ViewName)
     {
         ViewFamilyType type = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .First(t => t.ViewFamily == ViewFamily.ThreeDimensional);

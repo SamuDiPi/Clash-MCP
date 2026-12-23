@@ -106,6 +106,9 @@ public sealed class BypassResult
     /// <summary>Elements moved onto the raised part, and those the modelling program did not let move.</summary>
     public List<long> Carried { get; set; } = new();
     public List<long> NotCarried { get; set; } = new();
+    /// <summary>How to undo this change: kept by the register in its history, never sent to the assistant.</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore]
+    public UndoData? Undo { get; set; }
 }
 
 /// <summary>What a jump would do, and what it did when it was applied.</summary>
@@ -152,6 +155,8 @@ public sealed class BypassOutcome
     public List<string>? Warnings { get; set; }
     public EditStatus? Edit { get; set; }
     public bool Applied { get; set; }
+    /// <summary>The number of the change in the history, when it was made.</summary>
+    public int? Record { get; set; }
     public string? UserDecision { get; set; }
     public BypassResult? Built { get; set; }
 }

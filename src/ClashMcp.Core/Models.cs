@@ -350,6 +350,9 @@ public sealed class ProjectData
     public BuriedSettings? Buried { get; set; }
     /// <summary>The colours put in the view of the register, renewed after each run; null when there are none.</summary>
     public ViewColoring? Colors { get; set; }
+    /// <summary>The changes made to the model through the register, the oldest first.</summary>
+    public List<ChangeRecord> History { get; set; } = new();
+    public int NextChangeNumber { get; set; } = 1;
 }
 
 public sealed class ModelInfo
