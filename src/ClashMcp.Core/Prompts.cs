@@ -47,6 +47,12 @@ public static class Prompts
 
     public static readonly IReadOnlyList<PromptDef> All = new List<PromptDef>
     {
+        new("cosa-sai-fare", "Cosa sai fare?",
+            "Elenca quello che il connettore sa fare, con la frase per chiederlo, e quello che non fa.",
+            "Cosa sai fare con il registro delle interferenze?" + Ground +
+            " Raggruppa per argomento: per ognuno una riga su cosa fai e una o due frasi esatte che posso scriverti per chiederlo." +
+            " Poi dimmi in poche righe cosa non fai. Alla fine chiedimi se voglio partire da qualcosa sul modello aperto."),
+
         new("da-dove-comincio", "Da dove comincio?",
             "Dice a che punto è il modello aperto e le prossime cose utili da fare, con la frase per chiederle.",
             "Non so da dove cominciare: guidami." + Ground +
@@ -103,7 +109,7 @@ public static class Prompts
             " 2) Dimmi cosa è cambiato nel periodo: nuove, risolte, ricomparse, accettate, per coppia di categorie, e il numero di aperte all'inizio e adesso." +
             " 3) Elenca i gruppi aperti di gravità critica e maggiore, con elemento, livello, responsabile e nota. Segnala quelli senza responsabile." +
             " 4) Scrivi un riepilogo di una pagina, pronto da incollare in un verbale: prima i numeri, poi i punti da decidere in riunione, uno per riga." +
-            " 5) Chiedimi se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro.",
+            " 5) Chiedimi se preparare il verbale in pagina unica da stampare, con o senza immagini dei gruppi principali, e se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro.",
             new PromptArgument("dal", "Data di inizio del periodo, per esempio 2026-12-14. Vuoto: l'ultima sessione di lavoro.")),
 
         new("regole-base", "Imposta le regole base tra le discipline",
@@ -121,7 +127,8 @@ public static class Prompts
             " 1) Controlla quando sono stati lanciati l'ultima volta i controlli tra impianti e strutture e tra impianti ed edile: se mancano o sono vecchi dimmelo e chiedimi se rilanciarli." +
             " 2) Chiedimi quanto margine lasciare intorno a ogni impianto: non proporlo tu. Se non te lo do, elenca solo le dimensioni degli impianti." +
             " 3) Leggi gli attraversamenti e dimmi quanti sono, divisi tra strutture, solai e pareti, e quali elementi ne hanno di più, con gli ID." +
-            " 4) Per le strutture elencameli tutti: elemento attraversato, impianto che lo attraversa, dimensione, quota. Segnalami quelli vicini tra loro nello stesso elemento, che converrebbe unire in un'asola sola." +
+            " 4) Per le strutture elencameli tutti: elemento attraversato, impianto che lo attraversa, dimensione, quota. Chiedimi entro quale distanza unire i fori vicini dello stesso elemento in un'asola sola, e dimmi le asole che ne escono: le loro misure sono una stima da verificare sul disegno." +
+            " Dimmi a parte quanti attraversamenti passano in elementi con resistenza al fuoco: vanno sigillati." +
             " 5) Dimmi cosa non è stato possibile leggere e perché." +
             " 6) Chiedimi se esportare la tabella da mandare agli altri progettisti."),
 

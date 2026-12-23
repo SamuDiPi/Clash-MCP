@@ -261,6 +261,8 @@ public sealed class ClashService
         lock (_lock) return _data.Tests.ToList();
     }
 
+    public static readonly string[] ClearanceFaces = { "front", "back", "sides", "above", "below" };
+
     public TestDefinition SaveTest(TestDefinition test)
     {
         if (string.IsNullOrWhiteSpace(test.Name)) throw new ArgumentException("The test needs a name.");
@@ -275,7 +277,14 @@ public sealed class ClashService
         test.PhaseFilter = string.IsNullOrWhiteSpace(test.PhaseFilter) ? null : test.PhaseFilter.Trim();
         if (test.Kind == "clearance" && test.ClearanceMm is not > 0)
             throw new ArgumentException("A clearance test needs clearanceMm, the depth of the free space in front of the elements of side A.");
-        if (test.Kind == "hard") test.ClearanceMm = null;
+        if (test.Kind == "hard") { test.ClearanceMm = null; test.ClearanceFaces = null; }
+        if (test.ClearanceFaces is { Count: > 0 } faces)
+        {
+            test.ClearanceFaces = faces.Select(x => x.Trim().ToLowerInvariant()).Distinct().ToList();
+            if (test.ClearanceFaces.Any(x => !ClearanceFaces.Contains(x)))
+                throw new ArgumentException("clearanceFaces can be front, back, sides, above, below.");
+        }
+        else test.ClearanceFaces = null;
         Sync();
         lock (_lock)
         {
@@ -1016,6 +1025,7 @@ public sealed class ClashService
         {
             test = Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.");
             options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
+            request.Buried = _data.Buried;
         }
         BypassPlan plan = _source.TryBypass(request, test, options);
         EditStatus edit = _source.EditState(plan.Touched.Select(t => new ElementRef("", t)).ToList());
@@ -1028,14 +1038,26 @@ public sealed class ClashService
             LengthMm = plan.LengthMm, RiseMm = plan.RiseMm, LeavesAtMm = plan.LeavesAtMm, ReturnsAtMm = plan.ReturnsAtMm, TopLengthMm = plan.TopLengthMm,
             MarginMm = margin, AngleDeg = angle,
             Parameters = KeptParameters.Names(plan.Kind),
+            NewSegments = plan.Pieces.Count > 1 ? 3 : 4,
+            Pieces = plan.Pieces.Count > 1 ? plan.Pieces : null,
+            Removed = Some(plan.Removed), Carried = Some(plan.Carried), ByHand = Some(plan.ByHand), Lost = Some(plan.Lost),
             Warnings = plan.Warnings.Count > 0 ? plan.Warnings : null,
             Edit = edit.Shared ? edit : null,
         };
+        static List<long>? Some(List<long> ids) => ids.Count > 0 ? ids : null;
+        if (plan.Network is string network && request.Buried is BuriedSettings buried)
+        {
+            outcome.Network = network;
+            outcome.CoverMm = plan.CoverMm;
+            outcome.CoverRequiredMm = BuriedEngine.MinCover(buried, network);
+            if (outcome.CoverMm is double cover && outcome.CoverRequiredMm is double required) outcome.CoverOk = cover >= required;
+        }
+        var replaced = plan.Replaced.ToHashSet();
         foreach (RawClash r in plan.Clashes.Where(r => Counts(test, r)))
         {
             if (IsNew(r.A) == IsNew(r.B)) continue;           // between the new pieces, where the fittings will be
             ElementInfo other = IsNew(r.A) ? r.B : r.A;
-            if (other.Document.Length == 0 && other.Id == id) continue; // the piece itself, not cut yet in the trial
+            if (other.Document.Length == 0 && (other.Id == id || replaced.Contains(other.Id))) continue; // the pieces themselves, not cut yet in the trial
             if (!outcome.Hits.Any(h => h.Id == other.Id && string.Equals(h.Document, other.Document, StringComparison.OrdinalIgnoreCase)))
                 outcome.Hits.Add(other);
         }
@@ -1160,25 +1182,26 @@ public sealed class ClashService
     // ---- openings ------------------------------------------------------
 
     /// <summary>The holes to ask for: the open crossings of structure, slabs and walls, by the element crossed.</summary>
-    public OpeningList ListOpenings(string? testName = null, double? marginMm = null)
+    public OpeningList ListOpenings(string? testName = null, double? marginMm = null, double? mergeWithinMm = null)
     {
         if (marginMm < 0) throw new ArgumentException("marginMm cannot be negative.");
+        if (mergeWithinMm <= 0) throw new ArgumentException("mergeWithinMm must be more than zero.");
         Sync();
         lock (_lock)
         {
             string? test = testName is null ? null : (Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.")).Name;
-            return Openings.From(_data.Clashes.Where(c => test is null || c.Test == test), marginMm);
+            return Openings.From(_data.Clashes.Where(c => test is null || c.Test == test), marginMm, mergeWithinMm);
         }
     }
 
-    public (string Path, int Rows) ExportOpenings(string fileName, string? testName = null, double? marginMm = null)
+    public (string Path, int Rows) ExportOpenings(string fileName, string? testName = null, double? marginMm = null, double? mergeWithinMm = null)
     {
-        OpeningList list = ListOpenings(testName, marginMm);
+        OpeningList list = ListOpenings(testName, marginMm, mergeWithinMm);
         lock (_lock)
         {
             string path = ExportPath(fileName, ".csv");
             var sb = new StringBuilder();
-            sb.AppendLine("hostKind;hostId;hostCategory;hostName;hostDocument;hostLevel;xM;yM;zM;throughId;throughCategory;throughName;throughSystem;throughDocument;shape;sizeMm;widthMm;heightMm;openingMm;openingWidthMm;openingHeightMm;severity;status;assignee;key");
+            sb.AppendLine("hostKind;hostId;hostCategory;hostName;hostDocument;hostLevel;xM;yM;zM;throughId;throughCategory;throughName;throughSystem;throughDocument;shape;sizeMm;widthMm;heightMm;openingMm;openingWidthMm;openingHeightMm;severity;status;assignee;key;hostFireRating;slot;slotLengthMm;slotWidthMm");
             int rows = 0;
             foreach (OpeningGroup g in list.Groups)
                 foreach (Opening o in g.Openings)
@@ -1189,7 +1212,8 @@ public sealed class ClashService
                         Number(o.X), Number(o.Y), Number(o.Z),
                         o.Through.Id.ToString(), o.Through.Category, o.Through.Name, o.Through.System, o.Through.Document,
                         o.Shape, Number(o.SizeMm), Number(o.WidthMm), Number(o.HeightMm), Number(o.OpeningMm), Number(o.OpeningWidthMm), Number(o.OpeningHeightMm),
-                        o.Severity.ToString(), o.Status.ToString(), o.Assignee, o.Key,
+                        o.Severity.ToString(), o.Status.ToString(), o.Assignee, o.Key, g.Host.FireRating,
+                        o.Slot?.ToString(), Number(g.Slots?.FirstOrDefault(x => x.Number == o.Slot)?.LengthMm), Number(g.Slots?.FirstOrDefault(x => x.Number == o.Slot)?.WidthMm),
                     }.Select(Cell));
                     sb.AppendLine();
                     rows++;
@@ -1206,6 +1230,77 @@ public sealed class ClashService
             if (s.Length > 0 && "=+-@".Contains(s[0])) s = "'" + s;
             return s.IndexOfAny(new[] { ';', '"', '\n', '\r' }) < 0 ? s : "\"" + s.Replace("\"", "\"\"") + "\"";
         }
+    }
+
+    // ---- report for the meeting ----------------------------------------
+
+    /// <summary>A picture moves the view of the model once for each group: more than this is not taken.</summary>
+    public const int MaxReportPictures = 12;
+
+    /// <summary>
+    /// Writes the report for a coordination meeting as one HTML page: the numbers, what changed, what
+    /// has to be decided, the main groups with their pictures, the openings and the buried networks.
+    /// </summary>
+    public (string Path, int Groups, int Pictures) ExportReport(string fileName, string? title = null, DateTime? since = null, bool snapshots = false)
+    {
+        ChangeReport? changes;
+        try { changes = ChangesSince(since, null); }
+        catch (Exception e) when (e is InvalidOperationException or ArgumentException or KeyNotFoundException) { changes = null; }
+        OpeningList openings = ListOpenings();
+        string model = _source.GetModel().Title;
+
+        string path;
+        ReportData data;
+        var shots = new List<(ReportGroup Group, List<ElementRef> Elements)>();
+        lock (_lock)
+        {
+            path = ExportPath(fileName, ".html");
+            List<Clash> open = _data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active).ToList();
+            data = new ReportData
+            {
+                Title = string.IsNullOrWhiteSpace(title) ? "Verbale di coordinamento" : title.Trim(),
+                Model = model, Author = _approver.UserName, At = Clock(),
+                Open = BySeverity(open), Accepted = _data.Clashes.Count(c => c.Status == ClashStatus.Approved),
+                Changes = changes, Openings = openings,
+                Buried = open.Where(c => c.Finding is not null).GroupBy(c => c.Finding!.Kind).ToDictionary(g => g.Key, g => g.Count()),
+            };
+            foreach (TestDefinition t in _data.Tests)
+            {
+                List<Clash> mine = open.Where(c => c.Test == t.Name).ToList();
+                data.Tests.Add(new ReportTest { Name = t.Name, LastRun = t.LastRun, Open = mine.Count, BySeverity = BySeverity(mine) });
+            }
+            List<Clash> heavy = open.Where(c => c.Severity >= Severity.Major).OrderByDescending(c => c.Severity).ThenBy(c => c.FirstSeen).ToList();
+            data.ToDecideTotal = heavy.Count;
+            data.ToDecide = heavy.Take(40).ToList();
+            data.Waiting.AddRange(_data.Rules.Where(r => r.State == RuleState.Proposed).Select(r => $"Regola «{r.Name}»: {r.Reason}"));
+            data.Waiting.AddRange(_data.Exclusions.Where(x => x.State == RuleState.Proposed).Select(x => $"Esclusione di geometria {x.Id}: {x.Reason}"));
+            foreach (var g in open.Where(c => c.Severity != Severity.Negligible).GroupBy(c => (c.Test, c.Group))
+                                  .OrderByDescending(g => g.Max(c => c.Severity)).ThenByDescending(g => g.Count()).Take(15))
+            {
+                Clash first = g.First();
+                var group = new ReportGroup
+                {
+                    Key = g.Key.Group, Test = g.Key.Test, Count = g.Count(), Worst = g.Max(c => c.Severity),
+                    Label = (GroupId(first.A) == g.Key.Group ? first.A : first.B).Label(),
+                    Level = first.Level(), Assignee = g.Select(c => c.Assignee).FirstOrDefault(a => !string.IsNullOrWhiteSpace(a)),
+                };
+                data.Groups.Add(group);
+                if (snapshots && shots.Count < MaxReportPictures) shots.Add((group, Elements(g)));
+            }
+        }
+        // Pictures are taken outside the lock: each one waits for the modelling program.
+        int pictures = 0;
+        foreach ((ReportGroup group, List<ElementRef> elements) in shots)
+        {
+            ViewImage? picture;
+            try { picture = _source.Show(elements, true, ImageKind.Jpeg); }
+            catch (InvalidOperationException) { picture = null; } // the elements are gone: the group goes out without picture
+            if (picture is null) continue;
+            group.Picture = picture.Data;
+            pictures++;
+        }
+        File.WriteAllText(path, ReportWriter.Html(data), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return (path, data.Groups.Count, pictures);
     }
 
     // ---- non-physical geometry -----------------------------------------

@@ -1,0 +1,64 @@
+namespace ClashMcp.Core;
+
+/// <summary>One thing the connector can do, said for the person at the model.</summary>
+public sealed record Capability(string Area, string What, string Say, string Command = "");
+
+/// <summary>
+/// The answer to "what can you do?": what the connector does, in plain Italian, each with a sentence
+/// the person can say and the ready-made request that does it. Fixed text: it needs no open model.
+/// </summary>
+public static class Capabilities
+{
+    public static readonly IReadOnlyList<Capability> All = new List<Capability>
+    {
+        new("Per cominciare", "Dice a che punto è il modello aperto e le prossime cose utili da fare.",
+            "Da dove comincio?", "Da dove comincio?"),
+
+        new("Controlli", "Propone i controlli di interferenza adatti al modello, anche con i modelli collegati, e li lancia dopo il tuo sì.",
+            "Fai un primo controllo del modello.", "Primo controllo di un modello"),
+        new("Controlli", "Controlla lo spazio che deve restare libero davanti, dietro, ai fianchi, sopra o sotto quadri e macchine. La profondità la dai tu.",
+            "Controlla lo spazio libero davanti ai quadri elettrici."),
+        new("Controlli", "Guarda il modello come lo mostrano le viste del progetto: fase e filtro delle fasi in uso. Gli elementi demoliti o futuri non vengono controllati.",
+            "Con quale fase stai controllando?"),
+        new("Controlli", "Rilancia i controlli e dice cosa è nuovo, cosa è risolto e cosa è tornato da una data.",
+            "Cosa è cambiato dalla settimana scorsa?", "Controllo settimanale"),
+
+        new("Registro", "Tiene il registro delle interferenze del modello: stato, gravità, a chi tocca, note. Le raggruppa per elemento, livello o sistema e dice sempre gli ID di Revit.",
+            "Fammi vedere le interferenze gravi raggruppate per livello."),
+        new("Registro", "Mostra un'interferenza in una vista 3D sezionata e, se serve, ne guarda l'immagine.",
+            "Mostrami l'interferenza più grave."),
+
+        new("Regole", "Imposta le regole base tra elettrico, meccanico, antincendio ed edile: toglie i contatti che ci sono per costruzione (raccordi, scatole nelle pareti, tubi interrati nel terreno, tubi in traccia) e mette in ordine il resto.",
+            "Imposta le regole base tra le discipline.", "Imposta le regole base tra le discipline"),
+        new("Regole", "Trova le interferenze non reali e propone regole o esclusioni con il motivo: per esempio la copertura dei rivelatori o il cono delle lampade. Le approvi tu nella finestra di Revit.",
+            "Togli le interferenze non reali.", "Togli le interferenze non reali"),
+        new("Regole", "Classifica le interferenze per gravità, con regole che spiegano il perché.",
+            "Classifica le interferenze.", "Classifica le interferenze"),
+
+        new("Soluzioni", "Propone come risolvere un gruppo di interferenze e prova lo spostamento prima di farlo. Sposta insieme quello che sta insieme: raccordi, T, scatole e tubi fissati sulla passerella, mantenendo le pendenze.",
+            "Proponi una soluzione per il gruppo più grande.", "Proponi una soluzione per un gruppo"),
+        new("Soluzioni", "Fa uno scavallo dell'ostacolo con passerelle, tubi protettivi, tubazioni e canali, anche su più tratti in fila. I nuovi pezzi prendono workset e parametri del tratto a cui si agganciano.",
+            "Prova a scavalcare la trave con la passerella."),
+        new("Soluzioni", "Nei modelli condivisi controlla chi tiene gli elementi e li prende in prestito a tuo nome solo quando confermi.",
+            "Posso spostare questi elementi o li tiene qualcun altro?"),
+
+        new("Documenti", "Prepara la richiesta fori per strutturista e architetto: elemento attraversato, impianto, misura, quota. Unisce i fori vicini in asole e segnala quelli da sigillare negli elementi con resistenza al fuoco.",
+            "Prepara la richiesta fori.", "Prepara la richiesta fori"),
+        new("Documenti", "Scrive il verbale della riunione di coordinamento in una pagina da stampare, con le decisioni da prendere e le immagini.",
+            "Prepara la riunione di coordinamento.", "Prepara la riunione di coordinamento"),
+        new("Documenti", "Esporta le interferenze in BCF per gli altri programmi e in tabella per Excel.",
+            "Esporta le interferenze critiche in BCF."),
+
+        new("Reti interrate", "Controlla le reti interrate su distanze tra reti, profondità, pendenza e tratte tra pozzetti, con i limiti che dai tu.",
+            "Controlla le reti interrate.", "Controlla le reti interrate"),
+    };
+
+    /// <summary>What it does not do: said with the rest, so that nobody expects it.</summary>
+    public static readonly IReadOnlyList<string> Limits = new List<string>
+    {
+        "Non approva niente da solo: regole, esclusioni, accettazioni, spostamenti e scavalli li conferma la persona nella finestra di Revit.",
+        "Non propone misure di norma (distanze, profondità, pendenze, margini): le chiede sempre a te.",
+        "Funziona con Revit 2025 e successivi, aperto con un modello e con il pannello Clash-MCP.",
+        "Non cambia mai i modelli collegati: legge la loro geometria, ma sposta solo gli elementi del modello aperto.",
+    };
+}

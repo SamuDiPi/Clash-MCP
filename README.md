@@ -190,12 +190,26 @@ I controlli guardano il modello **come lo mostrano le viste del progetto**: stes
 - In un controllo si può indicare una fase e un filtro precisi per nome, oppure `*` per controllare tutti gli elementi qualunque sia la fase.
 - Per i modelli collegati vale la fase con lo stesso nome; se non c'è, quel modello viene controllato per intero.
 
+## Cosa sa fare
+
+Basta chiedere a Claude **«cosa sai fare?»**: risponde con l'elenco di quello che il connettore fa, raggruppato per argomento, con la frase da scrivere per ognuna, e con quello che non fa. C'è anche il comando pronto **Cosa sai fare?**. Funziona anche senza un modello aperto.
+
+## Spazi di rispetto
+
+Un controllo può cercare, invece delle sovrapposizioni, lo **spazio che deve restare libero** intorno a un elemento: davanti a un quadro da aprire, davanti e ai lati di una macchina da mantenere, sopra o sotto. I lati si scelgono tra davanti, dietro, fianchi, sopra e sotto; la profondità la dai tu, il programma non ne propone. Tra i controlli proposti ci sono **spazio-quadri** e **spazio-macchine**.
+
+## Verbale di coordinamento
+
+Il comando pronto **Prepara la riunione di coordinamento** può scrivere un verbale in una pagina sola: interferenze aperte per gravità e per controllo, cosa è cambiato da una data, proposte in attesa, interferenze critiche e importanti da decidere con i loro ID, gruppi principali con un'immagine ciascuno, richiesta fori e reti interrate. È un file che si apre con qualsiasi browser e da lì si stampa in PDF.
+
 ## Richiesta fori
 
 Ogni interferenza aperta tra una linea di impianto (canale, tubazione, passerella, tubo protettivo) e una trave, un pilastro, una fondazione, un solaio, una parete o un tetto è un foro che qualcuno deve approvare. Il comando pronto **Prepara la richiesta fori** li elenca raggruppati per elemento attraversato, le strutture per prime: cosa attraversa, dimensione, quota, ID.
 
 - **Il margine lo dai tu**: la dimensione del foro è quella dell'impianto più il margine su ogni lato. Senza margine vengono date solo le dimensioni degli impianti.
 - I contatti per costruzione (gravità trascurabile) restano fuori; gli attraversamenti accettati restano dentro, perché il foro serve lo stesso.
+- **Fori vicini in un'asola**: se dai una distanza, i fori dello stesso elemento più vicini di così vengono proposti come un'asola unica, con misure stimate da verificare sul disegno.
+- **Elementi con resistenza al fuoco**: dove la parete, il solaio o la copertura attraversati hanno una resistenza al fuoco scritta in Revit, il foro viene segnalato come da sigillare, e la regola base B23 lo classifica critico.
 - Si esporta in tabella (CSV), una riga per foro, da mandare a strutturista e architetto.
 - Non viene disegnato niente nel modello: è un elenco.
 - Per passerelle e canali larghezza e altezza vengono registrate dal prossimo controllo in poi: per gli attraversamenti trovati prima si conosce solo il lato maggiore.
@@ -228,13 +242,19 @@ La finestra di conferma dice quanti elementi si spostano e perché: indicati, co
 
 ## Scavallo di un ostacolo
 
-Quando spostare tutto il tratto è troppo, una passerella o un tubo protettivo può **scavalcare** l'ostacolo: passargli sopra, sotto o di fianco.
+Quando spostare tutto il tratto è troppo, una passerella o un tubo protettivo può **scavalcare** l'ostacolo: passargli sopra, sotto o di fianco. Lo stesso vale per una **tubazione** o un **canale**.
 
 L'assistente indica il tratto rettilineo, l'ostacolo, di quanto scostarsi, l'angolo delle rampe (da 15° a 90°, di norma 45°) e quanto tenersi prima e dopo l'ostacolo (di norma 100 mm). Prima prova, senza toccare il modello: dice da dove a dove il tratto lascia il suo asse e cosa toccherebbero i nuovi tratti. Poi, se sei d'accordo nella finestra di Revit, lo costruisce in un'unica modifica annullabile:
 
 - il tratto viene accorciato fino all'inizio dello scavallo;
 - vengono creati **4 tratti rettilinei** (rampa, tratto scostato, rampa, resto del tratto) e **4 raccordi**;
 - quello che era collegato in fondo al tratto resta collegato.
+
+**Più tratti in fila.** Se lo scavallo non ci sta in un tratto solo, vengono presi anche i tratti che proseguono sulla stessa linea, dello stesso tipo e della stessa misura (fino a 8): il primo e l'ultimo restano e vengono accorciati, i giunti e i tratti interi in mezzo vengono eliminati, e i tratti nuovi sono 3. La finestra di Revit dice quali elementi vengono eliminati.
+
+**Quello che sta sopra.** Scatole e apparecchi fissati o appoggiati sul pezzo che viene scostato si spostano con lui. Quelli che stanno sulle rampe restano dove sono e vengono elencati, da sistemare a mano. Quelli fissati su un tratto che viene eliminato vengono eliminati da Revit insieme al tratto: la finestra li elenca prima.
+
+**Tratti interrati.** Se il tratto rientra nelle reti interrate impostate, la prova dice a che profondità resta il tratto scostato e la confronta con il minimo che hai impostato per quella rete.
 
 **I nuovi elementi mantengono i parametri del tratto a cui si agganciano.** I tratti rettilinei nascono come copia del tratto, quindi hanno lo stesso tipo, le stesse dimensioni e gli stessi valori. Sui raccordi vengono scritti:
 
@@ -247,10 +267,12 @@ I parametri vengono riconosciuti dal nome, senza badare a maiuscole e accenti. S
 
 Limiti:
 
-- vale per un solo tratto rettilineo: se lo scavallo non ci sta, viene rifiutato e si deve spostare il tratto;
+- i tratti in fila devono essere dritti, dello stesso tipo e misura, uniti direttamente o da un solo giunto: a una curva o a una derivazione ci si ferma, e se lo scavallo non ci sta viene rifiutato;
+- per tubazioni e canali i raccordi prendono solo il workset, e isolamento e rivestimento non vengono rifatti sui nuovi tratti;
+- un elemento fissato su una faccia può non lasciarsi spostare: in quel caso l'assistente lo dice con il suo ID;
 - la prova controlla i nuovi tratti rettilinei, non i raccordi;
 - il tipo della passerella o del tubo deve avere i raccordi per quella piega, altrimenti Revit rifiuta e non cambia niente;
-- scatole e altri elementi fissati sul pezzo che viene scostato non vengono portati sul nuovo tratto.
+- quello che è collegato a una scatola che si sposta (per esempio un tubo protettivo) non la segue: va sistemato a mano.
 
 ## Regole base per la progettazione integrata
 

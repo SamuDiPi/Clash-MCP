@@ -4,8 +4,8 @@ using System.Text;
 namespace ClashMcp.Core;
 
 /// <summary>
-/// A jump over an obstacle: a straight cable tray or conduit is cut in two places, the part between
-/// them is rebuilt aside of the obstacle, and ramps with fittings join it to what stays.
+/// A jump over an obstacle: a straight cable tray, conduit, pipe or duct is cut in two places, the part
+/// between them is rebuilt aside of the obstacle, and ramps with fittings join it to what stays.
 /// </summary>
 public sealed class BypassRequest
 {
@@ -20,21 +20,39 @@ public sealed class BypassRequest
     public double MarginMm { get; set; }
     /// <summary>Angle of the ramps with the piece: 90 is a square step.</summary>
     public double AngleDeg { get; set; }
+    /// <summary>The saved limits for buried networks: with them the depth of the raised part is measured.</summary>
+    public BuriedSettings? Buried { get; set; }
 }
 
 /// <summary>What the model source worked out for a jump, before anything is built.</summary>
 public sealed class BypassPlan
 {
-    /// <summary>"cableTray" or "conduit".</summary>
+    /// <summary>"cableTray", "conduit", "pipe" or "duct".</summary>
     public string Kind { get; set; } = "";
+    /// <summary>The length of the line the jump is made in: the piece, and those in line with it that were taken in.</summary>
     public double LengthMm { get; set; }
     public double RiseMm { get; set; }
-    /// <summary>Distances along the piece, from its start, where it leaves its line and where it is back on it.</summary>
+    /// <summary>Distances along the line, from its start, where it leaves its line and where it is back on it.</summary>
     public double LeavesAtMm { get; set; }
     public double ReturnsAtMm { get; set; }
     public double TopLengthMm { get; set; }
     /// <summary>Existing elements the jump changes: the piece and what is joined to its far end.</summary>
     public List<long> Touched { get; set; } = new();
+    /// <summary>The straight pieces in one line the jump is made in, in order. One, when the jump fits in the piece.</summary>
+    public List<long> Pieces { get; set; } = new();
+    /// <summary>What is deleted: the couplings between those pieces and the pieces that lie whole inside the jump.</summary>
+    public List<long> Removed { get; set; } = new();
+    /// <summary>Existing elements whose shape goes away or is cut: touching them in the trial does not count.</summary>
+    public List<long> Replaced { get; set; } = new();
+    /// <summary>Boxes and devices fixed on, or sitting on, the part that is raised: they move with it.</summary>
+    public List<long> Carried { get; set; } = new();
+    /// <summary>Those on the ramps: no single move puts them right, they are placed by hand.</summary>
+    public List<long> ByHand { get; set; } = new();
+    /// <summary>Those fixed on a piece that is deleted: the modelling program deletes them with it.</summary>
+    public List<long> Lost { get; set; } = new();
+    /// <summary>For a buried piece: its network, and the depth of the top of the raised part below the ground.</summary>
+    public string? Network { get; set; }
+    public double? CoverMm { get; set; }
     /// <summary>Ids the new straight pieces had while the jump was tried. They no longer exist.</summary>
     public List<long> Temporary { get; set; } = new();
     public List<RawClash> Clashes { get; set; } = new();
@@ -52,6 +70,10 @@ public sealed class BypassResult
     public List<string> NotCopied { get; set; } = new();
     /// <summary>Parameters to keep that the piece itself does not have.</summary>
     public List<string> Absent { get; set; } = new();
+    public List<long> Removed { get; set; } = new();
+    /// <summary>Elements moved onto the raised part, and those the modelling program did not let move.</summary>
+    public List<long> Carried { get; set; } = new();
+    public List<long> NotCarried { get; set; } = new();
 }
 
 /// <summary>What a jump would do, and what it did when it was applied.</summary>
@@ -73,6 +95,18 @@ public sealed class BypassOutcome
     public List<ElementInfo> Hits { get; set; } = new();
     /// <summary>The parameters the new elements take from the piece.</summary>
     public List<string> Parameters { get; set; } = new();
+    /// <summary>How many new straight pieces are made: four in one piece, three between two pieces in line.</summary>
+    public int NewSegments { get; set; } = 4;
+    public List<long>? Pieces { get; set; }
+    public List<long>? Removed { get; set; }
+    public List<long>? Carried { get; set; }
+    public List<long>? ByHand { get; set; }
+    public List<long>? Lost { get; set; }
+    /// <summary>For a buried piece: depth of the raised part below the ground, and the least the saved limits ask for its network.</summary>
+    public string? Network { get; set; }
+    public double? CoverMm { get; set; }
+    public double? CoverRequiredMm { get; set; }
+    public bool? CoverOk { get; set; }
     public List<string>? Warnings { get; set; }
     public EditStatus? Edit { get; set; }
     public bool Applied { get; set; }
@@ -96,8 +130,11 @@ public static class KeptParameters
     // A word ending with a full stop must be the whole word: "setto" is not "settore".
     static readonly HashSet<string> NotForConduits = new() { "Coperchio", "Scomparti o setti" };
 
+    // Pipes and ducts have no list of their own: the new pieces are copies, the fittings take the workset.
     static IEnumerable<(string Name, string[] Words)> For(string kind) =>
-        kind == "conduit" ? Tray.Where(t => !NotForConduits.Contains(t.Name)) : Tray;
+        kind == "conduit" ? Tray.Where(t => !NotForConduits.Contains(t.Name))
+        : kind == "cableTray" ? Tray
+        : Enumerable.Empty<(string, string[])>();
 
     /// <summary>The names to keep, the workset first.</summary>
     public static List<string> Names(string kind) => new[] { "Workset" }.Concat(For(kind).Select(t => t.Name)).ToList();

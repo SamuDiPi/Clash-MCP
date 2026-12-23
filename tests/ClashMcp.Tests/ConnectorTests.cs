@@ -113,6 +113,21 @@ public class ConnectorTests
         });
     }
 
+    [Fact]
+    public void Asked_what_it_can_do_it_answers_without_a_model_and_names_only_real_requests()
+    {
+        Assert.NotEmpty(Capabilities.All);
+        Assert.NotEmpty(Capabilities.Limits);
+        Assert.All(Capabilities.All, c =>
+        {
+            Assert.NotEqual("", c.Say);
+            Assert.True(c.Command.Length == 0 || Prompts.All.Any(p => p.Title == c.Command), c.Command);
+        });
+        // Every ready-made request is among the things it says it can do, apart from the answer itself.
+        Assert.All(Prompts.All.Where(p => p.Name != "cosa-sai-fare"), p => Assert.Contains(Capabilities.All, c => c.Command == p.Title));
+        Assert.Contains(Tools.All, t => t.Name == "what_can_you_do");
+    }
+
     // ---- hints ---------------------------------------------------------
 
     [Fact]
@@ -493,6 +508,44 @@ public class ConnectorTests
         source.Edit = new EditStatus { Shared = true, Held = { new HeldElement(1, "anna") } };
         Assert.Throws<InvalidOperationException>(() => service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 300));
         Assert.Equal(2, approver.Asked);
+    }
+
+    [Fact]
+    public void A_jump_over_several_pieces_in_line_says_what_goes_what_moves_and_how_deep_it_stays()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo pipe = El(1, "Pipes"), nextPipe = El(2, "Pipes"), beam = El(10, "Structural Framing"), wall = El(20, "Walls");
+        source.Next = new() { Raw(pipe, beam) };
+        service.RunTest("pipes-beams", 10);
+        service.SetBuriedSettings(new BuriedSettings
+        {
+            Categories = { "Pipes" }, MinCoverMm = { new NetworkLimit { Value = 600 }, new NetworkLimit { Network = "Gas", Value = 900 } },
+        });
+        ElementInfo top = El(-2, "Pipes");
+        source.Jump = new BypassPlan
+        {
+            Kind = "pipe", LengthMm = 5000, RiseMm = 300, LeavesAtMm = 2500, ReturnsAtMm = 3700, TopLengthMm = 600,
+            Pieces = { 1, 2 }, Removed = { 5 }, Replaced = { 1, 2, 5 }, Touched = { 1, 2, 5, 7 }, Temporary = { -1, -2, -3 },
+            Carried = { 7 }, ByHand = { 8 }, Lost = { 9 }, Network = "gas", CoverMm = 750,
+            // The next piece in line is cut too: touching it is not a hit. The wall is.
+            Clashes = { Raw(top, nextPipe), Raw(top, wall) },
+        };
+        BypassOutcome tried = service.TryBypass("pipes-beams", 1, new ElementRef("", 10), 0, 0, 300);
+        Assert.Equal(20, Assert.Single(tried.Hits).Id);
+        Assert.Equal(3, tried.NewSegments);
+        Assert.Equal(new long[] { 1, 2 }, tried.Pieces);
+        Assert.Equal((5L, 7L, 8L, 9L), (tried.Removed![0], tried.Carried![0], tried.ByHand![0], tried.Lost![0]));
+        Assert.Equal(new[] { "Workset" }, tried.Parameters);              // pipes have no list of parameters of their own
+        Assert.Equal((750d, 900d, false), (tried.CoverMm!.Value, tried.CoverRequiredMm!.Value, tried.CoverOk!.Value));
+
+        source.Jump.Network = "Acqua";                                    // falls under the limit for every network
+        Assert.True(service.TryBypass("pipes-beams", 1, new ElementRef("", 10), 0, 0, 300).CoverOk);
+        source.Jump.Network = null;                                       // not a buried piece: nothing is said about depth
+        BypassOutcome plain = service.TryBypass("pipes-beams", 1, new ElementRef("", 10), 0, 0, 300);
+        Assert.Null(plain.CoverOk);
+        Assert.Null(plain.Network);
+        Assert.Empty(KeptParameters.Names("duct").Skip(1));
+        Directory.Delete(source.Dir, true);
     }
 
     [Fact]

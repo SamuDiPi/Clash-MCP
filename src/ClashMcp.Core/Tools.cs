@@ -37,6 +37,7 @@ public static class Tools
     /// <summary>Title and kind of every tool, in one place so that none is forgotten.</summary>
     static readonly Dictionary<string, (string Title, ToolKind Kind)> Meta = new()
     {
+        ["what_can_you_do"] = ("Cosa so fare", ToolKind.Read),
         ["what_next"] = ("Da dove comincio", ToolKind.Read),
         ["model_info"] = ("Stato del modello", ToolKind.Read),
         ["list_tests"] = ("Elenco dei test", ToolKind.Read),
@@ -76,6 +77,7 @@ public static class Tools
         ["withdraw_exclusion"] = ("Ritira un'esclusione proposta", ToolKind.Destructive),
         ["export_bcf"] = ("Esporta in BCF", ToolKind.Write),
         ["export_csv"] = ("Esporta in tabella", ToolKind.Write),
+        ["export_report"] = ("Verbale di coordinamento", ToolKind.Write),
     };
 
     static ToolDef Describe(ToolDef tool) =>
@@ -109,6 +111,13 @@ public static class Tools
 
         return new List<ToolDef>
         {
+            new("what_can_you_do",
+                "What this connector can do, in Italian, grouped by area: for each thing a sentence the user can say to get it and, when there is one, the name of the ready-made request that does it; then what it does not do. It needs no open model. " +
+                "Call it whenever the user asks what you can do, what the tool or connector is for, or what it is able to do. Answer from it in plain Italian, one short line per area with one or two sentences to say, then the limits; do not name tools. " +
+                "If the user rather asks where to start on their model, call what_next instead.",
+                Schema(new JsonObject()),
+                (s, a) => new { abilities = Capabilities.All, limits = Capabilities.Limits }),
+
             new("what_next",
                 "What is worth doing now on the open model, most useful first, read from the state of its register: each step has the reason, the name of the ready-made request that does it, and a sentence the user can say. Call it when the user does not say what they want, greets you, asks what they can do or where to start, and after finishing a task, then offer the steps in plain words in the user's language. The texts are written for the user: pass them on, do not show tool names.",
                 Schema(new JsonObject()),
@@ -133,6 +142,7 @@ public static class Tools
                     ("includeLinks", Bool("Also check elements of linked models. Default true.")),
                     ("kind", Str("hard (default): solids of A against solids of B. clearance: the free space in front of each element of A, as deep as clearanceMm, against the solids of B; use it for panels and equipment that must stay reachable.")),
                     ("clearanceMm", Num("For kind=clearance: depth of the free space in front of the elements of A, in millimetres. Ask the user for the value their rules require; do not assume one.")),
+                    ("clearanceFaces", StrList("For kind=clearance: on which sides the free space must stay: front (default), back, sides, above, below. Use front for panels to open, front and sides for machines to service.")),
                     ("includeRelated", Bool("Also record elements that overlap by construction: connected (pipe and fitting) or hosted (device and its ceiling). Default false.")),
                     ("phase", Str("Which elements exist for the test. Omit it: what the views of the project show (their phase and phase filter), so elements demolished earlier or of a later phase are not checked. '*': every element whatever its phase. Or the name of a phase.")),
                     ("phaseFilter", Str("Name of a phase filter. Omit it: the one the views use."))),
@@ -147,6 +157,7 @@ public static class Tools
                     IncludeLinks = a.Flag("includeLinks") ?? true,
                     Kind = a.Str("kind") ?? "hard",
                     ClearanceMm = a.Number("clearanceMm"),
+                    ClearanceFaces = a.List("clearanceFaces") is { Count: > 0 } faces ? faces : null,
                     IncludeRelated = a.Flag("includeRelated") ?? false,
                     Phase = a.Str("phase"),
                     PhaseFilter = a.Str("phaseFilter"),
@@ -330,6 +341,7 @@ public static class Tools
             new("try_bypass",
                 "What would happen if a straight cable tray or conduit jumped over (or under, or round) an obstacle instead of being moved whole: the piece is cut before and after the obstacle, the part between is rebuilt aside by the given offset, and two ramps with four fittings join it to what stays. Use it when moving the whole run is too much, or creates other clashes. Nothing changes in the model. " +
                 "Give the id of the straight piece, the id of the obstacle, and the offset of the raised part from the axis of the piece: dzMm to go over (positive) or under (negative), dxMm/dyMm to go round. 'angle' is the angle of the ramps (15 to 90, default 45; 90 is a square step) and 'marginMm' how far before and after the obstacle the raised part runs (default 100). " +
+                "It also works on a straight pipe or duct: their insulation is not rebuilt, say so. When the jump does not fit in the piece, the pieces that go on in the same line are taken in ('pieces'), and the couplings and whole pieces between them are deleted ('removed'). 'carried' are the boxes and devices fixed on or sitting on the raised part, which move with it; 'byHand' those on the ramps, to place by hand; 'lost' those fixed on a deleted piece, which the modelling program deletes with it: tell the user all three before applying. For a buried piece, coverMm is the depth of the raised part below the ground and coverRequiredMm the least the saved buried settings ask: when coverOk is false say so, and never suggest a depth yourself. " +
                 "The answer says where the piece leaves its line and where it is back on it (leavesAtMm, returnsAtMm, from the start of the piece), whether the obstacle is cleared, and what the new straight pieces would touch (hits): try another offset or angle until hits is empty. The fittings are not part of the trial. 'parameters' lists what the new pieces and fittings take from the piece: the workset and the parameters the office uses to tell installations apart. The call is refused when the jump does not fit in the piece: then use a steeper angle, a smaller margin, or move the run.",
                 Schema(BypassProps(), "test", "id", "obstacleId"),
                 (s, a) => s.TryBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
@@ -376,14 +388,15 @@ public static class Tools
 
             new("list_openings",
                 "The request for openings: every open clash where a line of an installation (duct, pipe, cable tray, conduit) goes through a structural element, a slab, a wall or a roof is a hole someone has to agree to. They are grouped by the element crossed, structure first, each with what goes through it, its outside size, where it is (metres) and the key of the clash. Contacts by construction (severity Negligible) and resolved clashes are left out; accepted crossings are kept, because they still need their hole. " +
-                "marginMm is the room to leave around each installation: the size of the hole is the size of the installation plus the margin on each side. Never propose it: ask the user, and without it give only the sizes of the installations. Read 'notes'. Nothing is drawn in the model: this is a list to send to the structural engineer and the architect.",
+                "marginMm is the room to leave around each installation: the size of the hole is the size of the installation plus the margin on each side. Never propose it: ask the user, and without it give only the sizes of the installations. Read 'notes'. Where the element crossed has a fire rating (host.fireRating) the crossing has to be sealed: 'sealings' counts them, name them to the user. Nothing is drawn in the model: this is a list to send to the structural engineer and the architect.",
                 Schema(Props(
                     ("test", Str("Only the crossings found by this test. Omit for all.")),
                     ("marginMm", Num("Room to leave around each installation, in millimetres. Ask the user.")),
+                    ("mergeWithinMm", Num("Holes of the same element whose centres are closer than this become one slot ('slots', with estimated sizes). Ask the user; without it nothing is merged.")),
                     ("limit", Num("How many crossed elements to list. Default 50.")))),
                 (s, a) =>
                 {
-                    OpeningList list = s.ListOpenings(a.Str("test"), a.Number("marginMm"));
+                    OpeningList list = s.ListOpenings(a.Str("test"), a.Number("marginMm"), a.Number("mergeWithinMm"));
                     list.Groups = list.Groups.Take(Math.Clamp((int)(a.Number("limit") ?? 50), 1, 500)).ToList();
                     return list;
                 }),
@@ -392,10 +405,11 @@ public static class Tools
                 Schema(Props(
                     ("fileName", Str("File name without folder.")),
                     ("test", Str("Only the crossings found by this test. Omit for all.")),
-                    ("marginMm", Num("Room to leave around each installation, in millimetres. Ask the user."))), "fileName"),
+                    ("marginMm", Num("Room to leave around each installation, in millimetres. Ask the user.")),
+                    ("mergeWithinMm", Num("Merge the holes of the same element closer than this into slots. Ask the user."))), "fileName"),
                 (s, a) =>
                 {
-                    (string path, int rows) = s.ExportOpenings(a.Str("fileName") ?? "", a.Str("test"), a.Number("marginMm"));
+                    (string path, int rows) = s.ExportOpenings(a.Str("fileName") ?? "", a.Str("test"), a.Number("marginMm"), a.Number("mergeWithinMm"));
                     return new { path, rows };
                 }),
 
@@ -450,6 +464,19 @@ public static class Tools
                 {
                     (string path, int rows) = s.ExportCsv(a.Str("fileName") ?? "", Filter(a));
                     return new { path, rows };
+                }),
+
+            new("export_report",
+                "Writes the report for a coordination meeting as one HTML page in the clash-export folder next to the register: open clashes by severity and by test, what changed since a date, the proposals waiting for an answer, the critical and major clashes to decide on with their ids, the main groups, the request for openings and the findings on buried networks. It opens in any browser and prints to PDF from there. With snapshots=true the main groups get a picture each, which moves the view of the model once per group (at most 12). The page is in Italian. Tell the user where the file is.",
+                Schema(Props(
+                    ("fileName", Str("File name without folder.")),
+                    ("title", Str("Title of the report. Default: Verbale di coordinamento.")),
+                    ("since", Str("Start of the period for 'what changed', e.g. 2026-12-14. Default: the last working session.")),
+                    ("snapshots", Bool("Also put a picture of each main group. Default false."))), "fileName"),
+                (s, a) =>
+                {
+                    (string path, int groups, int pictures) = s.ExportReport(a.Str("fileName") ?? "", a.Str("title"), ParseDate(a.Str("since")), a.Flag("snapshots") ?? false);
+                    return new { path, groups, pictures };
                 }),
         };
     }
@@ -506,7 +533,7 @@ public static class Tools
 
     static JsonObject BypassProps() => Props(
         ("test", Str("Name of the test to check against.")),
-        ("id", Num("Id of the straight cable tray or conduit, in the host model.")),
+        ("id", Num("Id of the straight cable tray, conduit, pipe or duct, in the host model.")),
         ("obstacleId", Num("Id of the element to get past.")),
         ("obstacleDocument", Str("Name of the linked model the obstacle is in. Leave out for the host model.")),
         ("dxMm", Num("Offset of the raised part along x.")), ("dyMm", Num("Offset along y.")), ("dzMm", Num("Offset along z: positive goes over, negative under.")),

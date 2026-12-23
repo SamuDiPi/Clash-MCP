@@ -117,50 +117,69 @@ public static class Solids
     }
 
     /// <summary>
-    /// The free space that must stay in front of an element: a box as wide and as tall as the body,
-    /// starting at its front face and <paramref name="depth"/> feet deep, in the direction the
-    /// element faces. Null when the element has no horizontal facing direction.
+    /// The free space that must stay around an element: for each side asked for, a box as large as that
+    /// side of the body, starting at it and <paramref name="depth"/> feet deep. The sides are told from
+    /// the direction the element faces: front, back, sides (left and right of who looks at the front),
+    /// above, below. Empty when the element has no horizontal facing direction.
     /// </summary>
-    public static PartSolid? ClearanceZone(ModelPart model, Element element, IReadOnlyList<PartSolid> body, double depth)
+    public static List<PartSolid> ClearanceZones(ModelPart model, Element element, IReadOnlyList<PartSolid> body, double depth, IReadOnlyList<string>? faces)
     {
-        if (element is not FamilyInstance instance || body.Count == 0) return null;
+        var zones = new List<PartSolid>();
+        if (element is not FamilyInstance instance || body.Count == 0) return zones;
         try
         {
             XYZ facing = model.ToHost.OfVector(instance.FacingOrientation);
             XYZ up = XYZ.BasisZ;
-            if (Math.Abs(facing.DotProduct(up)) > 0.01) return null; // faces up or down: no "front" on the floor plan
+            if (Math.Abs(facing.DotProduct(up)) > 0.01) return zones; // faces up or down: no "front" on the floor plan
             facing = new XYZ(facing.X, facing.Y, 0).Normalize();
             XYZ side = up.CrossProduct(facing);
 
-            double minF = double.MaxValue, maxF = double.MinValue, minS = double.MaxValue, maxS = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            var points = new List<XYZ>();
             foreach (PartSolid s in body.Where(s => s.Part is null))
-            {
                 foreach (Edge edge in s.Solid.Edges)
-                {
-                    foreach (XYZ p in edge.Tessellate())
-                    {
-                        double f = p.DotProduct(facing), d = p.DotProduct(side);
-                        minF = Math.Min(minF, f); maxF = Math.Max(maxF, f);
-                        minS = Math.Min(minS, d); maxS = Math.Max(maxS, d);
-                        minZ = Math.Min(minZ, p.Z); maxZ = Math.Max(maxZ, p.Z);
-                    }
-                }
-            }
-            if (maxF < minF || maxS - minS < 1e-6 || maxZ - minZ < 1e-6) return null;
+                    points.AddRange(edge.Tessellate());
+            if (points.Count == 0) return zones;
 
-            XYZ At(double s, double z) => facing.Multiply(maxF).Add(side.Multiply(s)).Add(up.Multiply(z));
-            XYZ a = At(minS, minZ), b = At(maxS, minZ), c = At(maxS, maxZ), d2 = At(minS, maxZ);
-            CurveLoop face = CurveLoop.Create(new List<Curve>
+            XYZ back = facing.Multiply(-1), other = side.Multiply(-1), down = up.Multiply(-1);
+            // Each side: the direction the free space goes, and two directions across it, so that the first
+            // turned onto the second gives the direction: the outline is then drawn the way the solid wants it.
+            var wanted = new List<(XYZ Out, XYZ One, XYZ Two)>();
+            foreach (string face in faces is { Count: > 0 } ? faces : new[] { "front" })
+                switch (face)
+                {
+                    case "front": wanted.Add((facing, side, up)); break;
+                    case "back": wanted.Add((back, up, side)); break;
+                    case "sides": wanted.Add((side, up, facing)); wanted.Add((other, facing, up)); break;
+                    case "above": wanted.Add((up, facing, side)); break;
+                    case "below": wanted.Add((down, side, facing)); break;
+                }
+
+            foreach ((XYZ dir, XYZ one, XYZ two) in wanted)
             {
-                Line.CreateBound(a, b), Line.CreateBound(b, c), Line.CreateBound(c, d2), Line.CreateBound(d2, a),
-            });
-            Solid zone = GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { face }, facing, depth);
-            return new PartSolid(zone, ClearancePart, Box.Of(zone.GetBoundingBox(), null), zone.Volume);
+                double at = double.MinValue, min1 = double.MaxValue, max1 = double.MinValue, min2 = double.MaxValue, max2 = double.MinValue;
+                foreach (XYZ p in points)
+                {
+                    at = Math.Max(at, p.DotProduct(dir));
+                    double x = p.DotProduct(one), y = p.DotProduct(two);
+                    min1 = Math.Min(min1, x); max1 = Math.Max(max1, x);
+                    min2 = Math.Min(min2, y); max2 = Math.Max(max2, y);
+                }
+                if (max1 - min1 < 1e-6 || max2 - min2 < 1e-6) continue;
+                XYZ At(double x, double y) => dir.Multiply(at).Add(one.Multiply(x)).Add(two.Multiply(y));
+                XYZ a = At(min1, min2), b = At(max1, min2), c = At(max1, max2), d = At(min1, max2);
+                CurveLoop outline = CurveLoop.Create(new List<Curve>
+                {
+                    Line.CreateBound(a, b), Line.CreateBound(b, c), Line.CreateBound(c, d), Line.CreateBound(d, a),
+                });
+                Solid zone = GeometryCreationUtilities.CreateExtrusionGeometry(new List<CurveLoop> { outline }, dir, depth);
+                zones.Add(new PartSolid(zone, ClearancePart, Box.Of(zone.GetBoundingBox(), null), zone.Volume));
+            }
         }
         catch (Autodesk.Revit.Exceptions.ApplicationException)
         {
-            return null;
+            // A zone that cannot be built is left out: the caller counts the elements that got none.
         }
+        return zones;
     }
 
     public sealed record Hit(double Volume, XYZ Point, string? PartA, string? PartB, bool Verified);

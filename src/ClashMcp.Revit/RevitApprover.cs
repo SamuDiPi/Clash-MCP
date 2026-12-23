@@ -107,14 +107,35 @@ public sealed class RevitApprover : IApprover
 
     public Decision ConfirmBypass(BypassOutcome o)
     {
-        string what = o.Kind == "conduit" ? "Tubo protettivo" : "Passerella";
+        string what = o.Kind switch { "conduit" => "Tubo protettivo", "pipe" => "Tubazione", "duct" => "Canale", _ => "Passerella" };
         var text = new StringBuilder();
-        text.AppendLine($"{what}: {o.Id}, lungo {o.LengthMm:0} mm");
+        text.AppendLine(o.Pieces is { Count: > 1 } line
+            ? $"{what}: {o.Id}, con altri {line.Count - 1} tratti in fila ({string.Join(", ", line)}), {o.LengthMm:0} mm in tutto"
+            : $"{what}: {o.Id}, lungo {o.LengthMm:0} mm");
         text.AppendLine($"Ostacolo: {o.Obstacle}");
         text.AppendLine();
         text.AppendLine($"Lascia il suo asse a {o.LeavesAtMm:0} mm dall'inizio e ci torna a {o.ReturnsAtMm:0} mm.");
         text.AppendLine($"Scostamento: {o.RiseMm:0} mm, rampe a {o.AngleDeg:0}°, tratto scostato lungo {o.TopLengthMm:0} mm ({o.MarginMm:0} mm prima e dopo l'ostacolo).");
-        text.AppendLine("Vengono creati 4 tratti rettilinei e 4 raccordi nuovi.");
+        text.AppendLine($"Vengono creati {o.NewSegments} tratti rettilinei e 4 raccordi nuovi.");
+        if (o.Removed is { Count: > 0 } removed)
+            text.AppendLine($"Vengono ELIMINATI {removed.Count} elementi tra i tratti in fila (giunti e tratti interi): {string.Join(", ", removed.Take(12))}");
+        if (o.Lost is { Count: > 0 } lost)
+            text.AppendLine($"ATTENZIONE: {lost.Count} elementi fissati su un tratto eliminato vengono eliminati con lui: {string.Join(", ", lost.Take(12))}");
+        if (o.Carried is { Count: > 0 } carried)
+            text.AppendLine($"Si spostano con il tratto scostato {carried.Count} elementi che ci stanno sopra: {string.Join(", ", carried.Take(12))}");
+        if (o.ByHand is { Count: > 0 } byHand)
+            text.AppendLine($"Restano dove sono {byHand.Count} elementi che stanno sulle rampe, da sistemare a mano: {string.Join(", ", byHand.Take(12))}");
+        if (o.Kind is "pipe" or "duct")
+            text.AppendLine("Isolamento e rivestimento non vengono rifatti sui nuovi tratti.");
+        if (o.Network is not null)
+        {
+            text.AppendLine();
+            text.AppendLine(o.CoverMm is double cover
+                ? $"Tratto interrato, rete «{o.Network}»: il tratto scostato resta a {cover:0} mm sotto il terreno" +
+                  (o.CoverRequiredMm is double required ? $", minimo impostato {required:0} mm." : ", nessun minimo impostato per questa rete.")
+                : $"Tratto interrato, rete «{o.Network}»: la profondità del tratto scostato non si è potuta misurare.");
+            if (o.CoverOk == false) text.AppendLine("ATTENZIONE: la profondità è sotto il minimo impostato.");
+        }
         text.AppendLine();
         text.AppendLine(o.ObstacleCleared ? "I nuovi tratti non toccano l'ostacolo." : "ATTENZIONE: i nuovi tratti toccano ancora l'ostacolo.");
         if (o.Hits.Count > 0)
@@ -130,7 +151,7 @@ public sealed class RevitApprover : IApprover
         {
             text.AppendLine();
             text.AppendLine("Modello condiviso" + (edit.Worksets.Count == 0 ? "." : $", workset: {string.Join(", ", edit.Worksets.Select(w => "«" + w + "»"))}."));
-            text.AppendLine("Il tratto e quello che è collegato alla sua estremità vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
+            text.AppendLine("I tratti, quello che è collegato in fondo e gli elementi che si spostano vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
         }
         text.AppendLine();
         text.AppendLine("Lo scavallo si può annullare con Annulla di Revit, in un solo passo.");

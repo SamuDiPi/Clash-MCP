@@ -218,7 +218,8 @@ public sealed class McpServer
     const string Instructions =
         "Clash register of the model open in the modelling program. The geometry search is done by the program; " +
         "you work on its results. The people who use it are not experts and often do not know what to ask: " +
-        "when the user greets you, asks what they can do or where to start, or gives no clear task, call what_next " +
+        "when the user asks what you can do or what this connector is for, call what_can_you_do and answer from it; " +
+        "when the user greets you, asks where to start, or gives no clear task, call what_next " +
         "and offer its steps in plain words, each with the sentence to say; after finishing a task, say in one line what comes next. " +
         "If the register is not reachable, tell the user what to open instead of trying again. " +
         "For a task, start with model_info, then list_groups rather than raw lists. " +
@@ -228,9 +229,10 @@ public sealed class McpServer
         "Whenever you name a clash or an element to the user, give the element ids: the user finds the elements in the model by id. " +
         "When you are not sure what a clash is, look at it: show_clash with image=true returns a picture. " +
         "Never try or propose the move of one piece alone: move what belongs together, with follow=connected or with ids, so that slopes and joints are kept. " +
-        "When moving a whole tray or conduit run is too much, propose a jump over the obstacle with try_bypass and apply_bypass: the new pieces and fittings keep the workset and the parameters of the piece they are joined to. " +
+        "When moving a whole tray or conduit run is too much, propose a jump over the obstacle with try_bypass and apply_bypass (also for pipes and ducts, and over several pieces in one line): the new pieces and fittings keep the workset and the parameters of the piece they are joined to. " +
         "Buried networks are checked on distances, depth, slope and stretches between chambers with check_buried, after the user gave the limits: never propose those values yourself. " +
         "Crossings of structure, slabs and walls can be read as a request for openings with list_openings; the margin around each installation is asked to the user. " +
+        "For a meeting, export_report writes one printable page with the numbers, the decisions to take and the pictures. " +
         "Tests look at the model as the views of the project show it: elements demolished earlier or of a later phase are not checked, unless the test says phase '*'. " +
         "At the first check of a model offer the base rules for integrated design (list_base_rules): they clear the contacts that are there by construction and rank the rest, so that the disciplines can be read together without false clashes. " +
         "For what changed over time use changes_since, not your memory of earlier answers. " +

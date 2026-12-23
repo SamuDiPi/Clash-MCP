@@ -203,6 +203,9 @@ public static class BuriedEngine
 
     static bool Same(string a, string b) => string.Equals(a.Trim(), b.Trim(), StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The least depth below the ground the settings ask for this network, or null when they ask none.</summary>
+    public static double? MinCover(BuriedSettings settings, string network) => Limit(settings.MinCoverMm, network);
+
     static double? Limit(List<NetworkLimit> limits, string network) =>
         (limits.FirstOrDefault(l => Same(l.Network, network)) ?? limits.FirstOrDefault(l => l.Network.Trim() == "*"))?.Value;
 

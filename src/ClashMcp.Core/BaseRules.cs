@@ -25,6 +25,9 @@ public sealed class BaseTest
 {
     public string Name { get; init; } = "";
     public string What { get; init; } = "";
+    /// <summary>hard or clearance. A clearance test needs a depth, which is asked to the user.</summary>
+    public string Kind { get; init; } = "hard";
+    public List<string>? ClearanceFaces { get; init; }
     public List<string> CategoriesA { get; init; } = new();
     public List<string> CategoriesB { get; init; } = new();
 }
@@ -137,6 +140,10 @@ public static class BaseRules
             Name = "Impianti contro pareti",
             Reason = "Un canale, una tubazione o una passerella attraversa una parete: serve un foro o un'asola. Se la parete è portante o tagliafuoco va trattata come critica.",
             Conditions = { A(Ducts + ";" + Pipes + ";" + Trays), B("OST_Walls") } },
+        new() { Code = "B23", Group = "Attraversamenti", Severity = Severity.Critical,
+            Name = "Impianti contro elementi con resistenza al fuoco",
+            Reason = "Un impianto attraversa una parete, un solaio o una copertura che ha una resistenza al fuoco: l'attraversamento va sigillato con un sistema certificato per quella resistenza, e va deciso con chi progetta l'antincendio.",
+            Conditions = { A(Lines), B("OST_Walls;OST_Floors;OST_Roofs"), new Condition { Side = "b", Field = "fireRating", Op = "exists" } } },
 
         // ---- installations against each other: who usually gives way
         new() { Code = "B30", Group = "Tra impianti", Severity = Severity.Major,
@@ -181,5 +188,13 @@ public static class BaseRules
         new() { Name = "impianti-edile", What = "Tutte le linee di impianto e i terminali contro pareti, solai e controsoffitti.",
             CategoriesA = Split(Lines + ";" + Equipment + ";OST_LightingFixtures;OST_DuctTerminal;OST_Sprinklers;OST_PlumbingFixtures;" + Devices),
             CategoriesB = Split("OST_Walls;OST_Floors;OST_Ceilings") },
+        new() { Name = "spazio-quadri", Kind = "clearance", ClearanceFaces = new() { "front" },
+            What = "Lo spazio libero davanti ai quadri elettrici contro tutto il resto. La profondità va chiesta: il programma non ne propone.",
+            CategoriesA = Split("OST_ElectricalEquipment"),
+            CategoriesB = Split(Lines + ";OST_MechanicalEquipment;OST_PlumbingFixtures;OST_Walls;OST_StructuralColumns") },
+        new() { Name = "spazio-macchine", Kind = "clearance", ClearanceFaces = new() { "front", "sides" },
+            What = "Lo spazio per la manutenzione davanti e ai lati delle macchine contro impianti e strutture. La profondità va chiesta: il programma non ne propone.",
+            CategoriesA = Split("OST_MechanicalEquipment"),
+            CategoriesB = Split(Lines + ";OST_ElectricalEquipment;OST_Walls;OST_StructuralColumns;OST_StructuralFraming") },
     };
 }

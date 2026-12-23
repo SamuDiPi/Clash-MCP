@@ -27,6 +27,8 @@ public sealed class ElementInfo
     /// <summary>The two sides of a rectangular cross-section. Null for a round one.</summary>
     public double? WidthMm { get; set; }
     public double? HeightMm { get; set; }
+    /// <summary>The fire rating written on the element or on its type, as text. Null when there is none.</summary>
+    public string? FireRating { get; set; }
     /// <summary>
     /// The part of the element that takes part in the clash: "param:name" when the solid is
     /// switched by a yes/no parameter, otherwise its subcategory, null for the body of the
@@ -205,6 +207,11 @@ public sealed class TestDefinition
     public string Kind { get; set; } = "hard";
     /// <summary>For a clearance test: depth of the free space in front of the element.</summary>
     public double? ClearanceMm { get; set; }
+    /// <summary>
+    /// For a clearance test: on which sides of the element the free space must stay. Null: front only.
+    /// front, back, sides (left and right of who looks at the front), above, below.
+    /// </summary>
+    public List<string>? ClearanceFaces { get; set; }
     /// <summary>Also record elements that overlap by construction (connected or hosted).</summary>
     public bool IncludeRelated { get; set; }
     /// <summary>

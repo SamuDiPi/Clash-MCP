@@ -161,6 +161,7 @@ public sealed class RevitModelSource : IModelSource
             SizeMm = SizeMm(e),
             WidthMm = SideMm(e, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM),
             HeightMm = SideMm(e, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM),
+            FireRating = Text(e, BuiltInParameter.FIRE_RATING) ?? (type is null ? null : Text(type, BuiltInParameter.FIRE_RATING)),
             IfcGuid = IfcGuidOf(doc, e),
         };
         AddParameters(info.Params, e, allParameters);
@@ -393,9 +394,9 @@ public sealed class RevitModelSource : IModelSource
             .ToList();
         if (item.Zone)
         {
-            PartSolid? zone = Solids.ClearanceZone(item.Model, item.Element, solids, run.ClearanceFeet);
-            if (zone is null) run.WithoutZone++;
-            solids = zone is null ? new List<PartSolid>() : new List<PartSolid> { zone };
+            List<PartSolid> zones = Solids.ClearanceZones(item.Model, item.Element, solids, run.ClearanceFeet, run.Test.ClearanceFaces);
+            if (zones.Count == 0) run.WithoutZone++;
+            solids = zones;
         }
         return item.Solids = solids;
     }
@@ -843,9 +844,97 @@ public sealed class RevitModelSource : IModelSource
     /// <summary>The points of a jump: the piece runs P0-P1 and becomes P0-A, A-B, B-C, C-D, D-P1.</summary>
     sealed class Jump
     {
+        /// <summary>The piece that stays before the jump: the new pieces are copies of it.</summary>
         public MEPCurve Piece = null!;
+        /// <summary>With several pieces in line: the one that stays after the jump. Null when the jump is in one piece.</summary>
+        public MEPCurve? Last;
+        public List<ElementId> Removed = new();
+        public List<ElementId> Carried = new();
         public XYZ P0 = null!, P1 = null!, A = null!, B = null!, C = null!, D = null!, Aside = null!;
         public BypassPlan Plan = new();
+    }
+
+    /// <summary>More pieces than this in one line are not taken into a jump.</summary>
+    const int MostPiecesInLine = 8;
+
+    /// <summary>
+    /// The straight piece that goes on in the same line beyond this end of the piece: joined to it directly
+    /// or through one coupling, of the same type and size. Null at a bend, a junction or a free end.
+    /// </summary>
+    static (MEPCurve Piece, XYZ Far, List<Element> Between)? InLine(MEPCurve piece, XYZ end, XYZ outward)
+    {
+        List<Connector> joined = JoinedAt(piece, end);
+        if (joined.Count != 1) return null;
+        var between = new List<Element>();
+        Element next = joined[0].Owner;
+        if (next is FamilyInstance coupling)
+        {
+            if (!IsRunPiece(coupling)) return null;
+            List<Connector> ends = EndConnectors(coupling).ToList();
+            if (ends.Count != 2) return null;
+            Connector? leaving = ends.FirstOrDefault(c => !JoinedTo(c, piece));
+            if (leaving is null) return null;
+            Element? beyond = null;
+            foreach (Connector c in leaving.AllRefs)
+                if (c.ConnectorType == ConnectorType.End && c.Owner is MEPCurve && c.Owner.Id.Value != piece.Id.Value)
+                {
+                    beyond = c.Owner;
+                    break;
+                }
+            if (beyond is null) return null;
+            between.Add(coupling);
+            next = beyond;
+        }
+        if (next is not MEPCurve other || other.GetType() != piece.GetType() || other.GetTypeId().Value != piece.GetTypeId().Value) return null;
+        if (Math.Abs((SizeMm(other) ?? 0) - (SizeMm(piece) ?? 0)) > 0.5) return null;
+        if (Ends(other) is not (XYZ a, XYZ b)) return null;
+        // In the same line: both its ends on the axis of the piece, and it goes away from it.
+        double Along(XYZ p) => p.Subtract(end).DotProduct(outward);
+        bool OnAxis(XYZ p) => p.Subtract(end).Subtract(outward.Multiply(Along(p))).GetLength() < 0.01;
+        if (!OnAxis(a) || !OnAxis(b)) return null;
+        XYZ far = Along(a) > Along(b) ? a : b;
+        if (Along(far) < 0.01) return null;
+        return (other, far, between);
+    }
+
+    /// <summary>Moves one end of a straight piece and leaves the other where it is, without turning the piece round.</summary>
+    static void CutBack(MEPCurve piece, XYZ stays, XYZ cut)
+    {
+        var location = (LocationCurve)piece.Location;
+        XYZ start = location.Curve.GetEndPoint(0), end = location.Curve.GetEndPoint(1);
+        location.Curve = start.DistanceTo(stays) <= end.DistanceTo(stays) ? Line.CreateBound(stays, cut) : Line.CreateBound(cut, stays);
+    }
+
+    /// <summary>For a buried piece: its network and the depth of the raised part below the ground.</summary>
+    static void CoverOf(Document doc, Jump jump, BuriedSettings settings)
+    {
+        MEPCurve piece = jump.Piece;
+        if (settings.MinCoverMm.Count == 0 || !InNames(piece.Category, NameSet(settings.Categories))) return;
+        if (!string.IsNullOrWhiteSpace(settings.FilterParameter) &&
+            ParamText(doc, piece, settings.FilterParameter!)?.Contains(settings.FilterContains ?? "", StringComparison.OrdinalIgnoreCase) != true) return;
+        ModelPart? host = Parts(doc, false).FirstOrDefault(p => p.IsHost);
+        if (host is null) return;
+        ElementInfo info = Info(host, piece, false);
+        jump.Plan.Network = ParamText(doc, piece, settings.NetworkParameter) ?? info.System ?? info.Category;
+
+        double top = (Length(piece, BuiltInParameter.RBS_PIPE_OUTER_DIAMETER) ?? Length(piece, BuiltInParameter.RBS_CONDUIT_OUTER_DIAM_PARAM)
+                   ?? Length(piece, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM) ?? Length(piece, BuiltInParameter.RBS_CONDUIT_DIAMETER_PARAM)
+                   ?? Length(piece, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM) ?? Length(piece, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM)
+                   ?? Length(piece, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM) ?? 0) / 2;
+        XYZ middle = jump.B.Add(jump.C).Multiply(0.5);
+        if (settings.Ground == "elevation")
+        {
+            if (settings.GroundElevationMm is double level)
+                jump.Plan.CoverMm = Math.Round((level / FeetToMm - Math.Max(jump.B.Z, jump.C.Z) - top) * FeetToMm);
+            return;
+        }
+        GroundFinder? ground = GroundFinder.For(doc, settings, jump.Plan.Warnings);
+        double? least = null;
+        if (ground is not null)
+            foreach (XYZ at in new[] { jump.B, middle, jump.C })
+                if (ground.Above(new XYZ(at.X, at.Y, at.Z + top)) is double up && (least is null || up < least)) least = up;
+        if (least is not null) jump.Plan.CoverMm = Math.Round(least.Value * FeetToMm);
+        else jump.Plan.Warnings.Add("The depth of the raised part below the ground could not be measured: no ground was found above it.");
     }
 
     const double JoinedWithin = 0.005; // feet: two connectors closer than this are at the same point
@@ -878,7 +967,9 @@ public sealed class RevitModelSource : IModelSource
         Element e = HostElement(doc, new ElementRef("", r.Id));
         string kind = e is Autodesk.Revit.DB.Electrical.CableTray ? "cableTray"
                     : e is Autodesk.Revit.DB.Electrical.Conduit ? "conduit"
-                    : throw new ArgumentException("Only a straight cable tray or a straight conduit can jump over an obstacle. Give the id of the straight piece, not of a fitting.");
+                    : e is Autodesk.Revit.DB.Plumbing.Pipe ? "pipe"
+                    : e is Autodesk.Revit.DB.Mechanical.Duct ? "duct"
+                    : throw new ArgumentException("Only a straight cable tray, conduit, pipe or duct can jump over an obstacle. Give the id of the straight piece, not of a fitting.");
         var piece = (MEPCurve)e;
         if (Ends(piece) is not (XYZ p0, XYZ p1)) throw new ArgumentException("This piece has no straight line.");
 
@@ -910,26 +1001,81 @@ public sealed class RevitModelSource : IModelSource
         double topFrom = from - margin, topTo = to + margin;
         double leaves = topFrom - ramp, returns = topTo + ramp;
         double room = Math.Max(SizeMm(piece) ?? 0, 100) / FeetToMm; // what must stay of the piece at each end, for the fitting
-        if (leaves < room || returns > length - room)
+
+        // When the jump does not fit in the piece, the pieces that go on in the same line are taken in.
+        // Everything is measured along the piece asked for, from its start: lo and hi are the ends of the line.
+        var pieces = new List<MEPCurve> { piece };
+        var couplings = new List<Element>();
+        double lo = 0, hi = length;
+        XYZ q0 = p0, q1 = p1;
+        while (returns > hi - room && pieces.Count < MostPiecesInLine && InLine(pieces[^1], q1, along) is { } after)
+        {
+            pieces.Add(after.Piece);
+            couplings.AddRange(after.Between);
+            q1 = after.Far;
+            hi = q1.Subtract(p0).DotProduct(along);
+        }
+        XYZ back = along.Multiply(-1);
+        while (leaves < lo + room && pieces.Count < MostPiecesInLine && InLine(pieces[0], q0, back) is { } before)
+        {
+            pieces.Insert(0, before.Piece);
+            couplings.AddRange(before.Between);
+            q0 = before.Far;
+            lo = q0.Subtract(p0).DotProduct(along);
+        }
+        if (leaves < lo + room || returns > hi - room)
             throw new InvalidOperationException(
-                $"The jump does not fit in this piece: it would leave the line at {leaves * FeetToMm:0} mm and come back at {returns * FeetToMm:0} mm, on a piece {length * FeetToMm:0} mm long of which {room * FeetToMm:0} mm must stay at each end. " +
-                "Use a steeper angle or a smaller margin, or move the run instead.");
+                $"The jump does not fit: it would leave the line {(leaves - lo) * FeetToMm:0} mm from its start and come back at {(returns - lo) * FeetToMm:0} mm, on a line {(hi - lo) * FeetToMm:0} mm long ({pieces.Count} {(pieces.Count == 1 ? "piece" : "pieces in line")}) of which {room * FeetToMm:0} mm must stay at each end. " +
+                "No other piece of the same type and size goes on in the same line. Use a steeper angle or a smaller margin, or move the run instead.");
 
         XYZ At(double t) => p0.Add(along.Multiply(t));
+        MEPCurve first = pieces[0];
         var jump = new Jump
         {
-            Piece = piece, P0 = p0, P1 = p1, Aside = aside,
+            Piece = first, Last = pieces.Count > 1 ? pieces[^1] : null, P0 = q0, P1 = q1, Aside = aside,
             A = At(leaves), B = At(topFrom).Add(aside), C = At(topTo).Add(aside), D = At(returns),
         };
         jump.Plan = new BypassPlan
         {
             Kind = kind,
-            LengthMm = Math.Round(length * FeetToMm), RiseMm = Math.Round(rise * FeetToMm),
-            LeavesAtMm = Math.Round(leaves * FeetToMm), ReturnsAtMm = Math.Round(returns * FeetToMm), TopLengthMm = Math.Round((topTo - topFrom) * FeetToMm),
+            LengthMm = Math.Round((hi - lo) * FeetToMm), RiseMm = Math.Round(rise * FeetToMm),
+            LeavesAtMm = Math.Round((leaves - lo) * FeetToMm), ReturnsAtMm = Math.Round((returns - lo) * FeetToMm), TopLengthMm = Math.Round((topTo - topFrom) * FeetToMm),
+            Pieces = pieces.Select(p => p.Id.Value).ToList(),
         };
-        jump.Plan.Touched.Add(piece.Id.Value);
-        foreach (Connector other in JoinedAt(piece, p1))
-            if (!jump.Plan.Touched.Contains(other.Owner.Id.Value)) jump.Plan.Touched.Add(other.Owner.Id.Value);
+        // Deleted: the couplings between the pieces, and the pieces that lie whole between the first and the last.
+        List<MEPCurve> inside = pieces.Count > 2 ? pieces.GetRange(1, pieces.Count - 2) : new List<MEPCurve>();
+        jump.Removed = couplings.Select(c => c.Id).Concat(inside.Select(p => p.Id)).ToList();
+        jump.Plan.Removed = jump.Removed.Select(id => id.Value).ToList();
+        jump.Plan.Replaced = jump.Plan.Pieces.Concat(jump.Plan.Removed).ToList();
+        jump.Plan.Touched.AddRange(jump.Plan.Replaced);
+        if (jump.Last is null)
+            foreach (Connector other in JoinedAt(piece, p1))
+                if (!jump.Plan.Touched.Contains(other.Owner.Id.Value)) jump.Plan.Touched.Add(other.Owner.Id.Value);
+
+        // What is fixed on the pieces, or merely sits on them, where the line is raised.
+        var insideIds = inside.Select(p => p.Id.Value).ToHashSet();
+        var seen = new HashSet<long>();
+        void Place(Element on, bool fixedOnDeleted)
+        {
+            if ((on.Location as LocationPoint)?.Point is not XYZ point || !seen.Add(on.Id.Value)) return;
+            double t = point.Subtract(p0).DotProduct(along);
+            if (fixedOnDeleted) jump.Plan.Lost.Add(on.Id.Value);
+            else if (t >= topFrom && t <= topTo) { jump.Plan.Carried.Add(on.Id.Value); jump.Carried.Add(on.Id); }
+            else if (t > leaves && t < returns) jump.Plan.ByHand.Add(on.Id.Value);
+        }
+        Dictionary<long, List<Element>> fixedOn = FixedOn(doc);
+        foreach (MEPCurve one in pieces)
+            if (fixedOn.TryGetValue(one.Id.Value, out List<Element>? onIt))
+                foreach (Element on in onIt) Place(on, insideIds.Contains(one.Id.Value));
+        foreach ((Element loose, XYZ point) in Loose(doc))
+            if (pieces.Any(one => SitsOn(point, one))) Place(loose, false);
+        jump.Plan.Touched.AddRange(jump.Plan.Carried);
+
+        if (kind is "pipe" or "duct")
+            jump.Plan.Warnings.Add("Insulation and lining are not put on the new pieces and fittings: they are added by hand.");
+        if (jump.Plan.Lost.Count > 0)
+            jump.Plan.Warnings.Add($"{jump.Plan.Lost.Count} elements are fixed on a piece that is deleted: the modelling program deletes them with it.");
+        if (r.Buried is BuriedSettings buried) CoverOf(doc, jump, buried);
         return jump;
     }
 
@@ -977,7 +1123,7 @@ public sealed class RevitModelSource : IModelSource
         }
         jump.Plan.Temporary = ids.ToList();
         jump.Plan.Clashes = run.Result.Clashes;
-        jump.Plan.Warnings = run.Result.Warnings;
+        jump.Plan.Warnings.AddRange(run.Result.Warnings);
         jump.Plan.Warnings.Add("The trial checks the new straight pieces, not the fittings that will join them.");
         return jump.Plan;
     });
@@ -996,17 +1142,31 @@ public sealed class RevitModelSource : IModelSource
         transaction.Start();
         try
         {
-            // What is joined to the far end goes to the last new piece, which takes the place of that end.
-            List<Connector> beyond = JoinedAt(piece, jump.P1);
-            Connector farEnd = EndAt(piece, jump.P1);
-            foreach (Connector other in beyond) farEnd.DisconnectFrom(other);
-            ((LocationCurve)piece.Location).Curve = Line.CreateBound(jump.P0, jump.A);
-
-            MEPCurve up = CopyAs(doc, jump, jump.A, jump.B), top = CopyAs(doc, jump, jump.B, jump.C),
-                     down = CopyAs(doc, jump, jump.C, jump.D), tail = CopyAs(doc, jump, jump.D, jump.P1);
-            segments.AddRange(new[] { up, top, down, tail });
-            doc.Regenerate();
-            foreach (Connector other in beyond) EndAt(tail, jump.P1).ConnectTo(other);
+            MEPCurve up = CopyAs(doc, jump, jump.A, jump.B), top = CopyAs(doc, jump, jump.B, jump.C), down = CopyAs(doc, jump, jump.C, jump.D);
+            segments.AddRange(new[] { up, top, down });
+            MEPCurve tail;
+            if (jump.Last is MEPCurve last)
+            {
+                // Several pieces in line: the first and the last stay and are cut back, with what is joined
+                // to their outer ends; what lies between them goes.
+                if (jump.Removed.Count > 0) doc.Delete(jump.Removed);
+                CutBack(piece, jump.P0, jump.A);
+                CutBack(last, jump.P1, jump.D);
+                tail = last;
+                doc.Regenerate();
+            }
+            else
+            {
+                // What is joined to the far end goes to the last new piece, which takes the place of that end.
+                List<Connector> beyond = JoinedAt(piece, jump.P1);
+                Connector farEnd = EndAt(piece, jump.P1);
+                foreach (Connector other in beyond) farEnd.DisconnectFrom(other);
+                CutBack(piece, jump.P0, jump.A);
+                tail = CopyAs(doc, jump, jump.D, jump.P1);
+                segments.Add(tail);
+                doc.Regenerate();
+                foreach (Connector other in beyond) EndAt(tail, jump.P1).ConnectTo(other);
+            }
 
             foreach ((MEPCurve one, MEPCurve two, XYZ at) in new[] { (piece, up, jump.A), (up, top, jump.B), (top, down, jump.C), (down, tail, jump.D) })
                 fittings.Add(doc.Create.NewElbowFitting(EndAt(one, at), EndAt(two, at)));
@@ -1021,6 +1181,23 @@ public sealed class RevitModelSource : IModelSource
             foreach (Parameter p in piece.Parameters)
                 if (p.Definition?.Name is string name && KeptParameters.Find(kind, name) is string kept) onPiece.Add(kept);
             result.Absent = KeptParameters.Names(kind).Where(n => n != "Workset" && !onPiece.Contains(n)).ToList();
+
+            // What was on the raised part goes with it. Something fixed on a face may not let itself be moved.
+            foreach (ElementId id in jump.Carried)
+            {
+                try
+                {
+                    if (doc.GetElement(id) is null) { result.NotCarried.Add(id.Value); continue; }
+                    ElementTransformUtils.MoveElement(doc, id, jump.Aside);
+                    result.Carried.Add(id.Value);
+                }
+                catch (Autodesk.Revit.Exceptions.ApplicationException e2)
+                {
+                    Log.Error($"spostamento dell'elemento {id.Value} sul tratto scostato", e2);
+                    result.NotCarried.Add(id.Value);
+                }
+            }
+            result.Removed = jump.Plan.Removed;
         }
         catch (Exception e) when (e is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
         {
