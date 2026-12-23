@@ -962,6 +962,64 @@ public sealed class RevitModelSource : IModelSource
         return joined;
     }
 
+    /// <summary>The least straight piece left between two fittings, so that the run stays one piece after the other.</summary>
+    const double MinStraightMm = 50;
+
+    /// <summary>How much of each straight piece the fitting takes at the four bends of a jump, in feet.</summary>
+    sealed record Bends(double A, double B, double C, double D);
+
+    /// <summary>
+    /// Measures the fittings of this piece for the bends of a jump: copies of the piece are laid out far
+    /// from the model, joined with fittings, measured, and the change is undone. The fittings depend on the
+    /// type, the size, the angle and the direction of the bend: a tray bending up takes another fitting
+    /// than one bending down. Needs no open change.
+    /// </summary>
+    static Bends MeasureBends(Document doc, MEPCurve piece, XYZ p0, XYZ along, XYZ side, double angleDeg)
+    {
+        double angle = Math.Min(angleDeg, 90) * Math.PI / 180;
+        XYZ up = along.Multiply(Math.Cos(angle)).Add(side.Multiply(Math.Sin(angle))).Normalize();
+        XYZ down = along.Multiply(Math.Cos(angle)).Subtract(side.Multiply(Math.Sin(angle))).Normalize();
+        double leg = Math.Max(20 * (SizeMm(piece) ?? 100), 2000) / FeetToMm;
+        XYZ k1 = p0.Add(side.Multiply(-6 * leg)); // away from the piece and from what is around it
+        XYZ k2 = k1.Add(up.Multiply(leg));
+        XYZ k3 = k1.Add(along.Multiply(4 * leg));
+        XYZ k4 = k3.Add(down.Multiply(leg));
+        using var transaction = new Transaction(doc, "Clash-MCP: misura dei raccordi");
+        try
+        {
+            transaction.Start();
+            MEPCurve Leg(XYZ a, XYZ b)
+            {
+                ElementId id = ElementTransformUtils.CopyElement(doc, piece.Id, k1.Subtract(p0)).First();
+                var copy = (MEPCurve)doc.GetElement(id);
+                ((LocationCurve)copy.Location).Curve = Line.CreateBound(a, b);
+                return copy;
+            }
+            MEPCurve a0 = Leg(k1.Subtract(along.Multiply(leg)), k1), a1 = Leg(k1, k2), a2 = Leg(k2, k2.Add(along.Multiply(leg)));
+            MEPCurve b0 = Leg(k3.Subtract(along.Multiply(leg)), k3), b1 = Leg(k3, k4), b2 = Leg(k4, k4.Add(along.Multiply(leg)));
+            doc.Regenerate();
+            double Reach(MEPCurve one, MEPCurve two, XYZ at)
+            {
+                FamilyInstance fitting = doc.Create.NewElbowFitting(EndAt(one, at), EndAt(two, at));
+                doc.Regenerate();
+                double most = 0;
+                foreach (Connector c in EndConnectors(fitting)) most = Math.Max(most, c.Origin.DistanceTo(at));
+                return most;
+            }
+            return new Bends(Reach(a0, a1, k1), Reach(a1, a2, k2), Reach(b0, b1, k3), Reach(b1, b2, k4));
+        }
+        catch (Exception e) when (e is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
+        {
+            Log.Error("misura dei raccordi", e);
+            throw new InvalidOperationException(
+                $"The fittings for a bend of {angleDeg:0}° could not be placed on this piece ({e.Message}): its type has no fitting for that bend, so the jump cannot be built. Try another angle, or move the run instead.");
+        }
+        finally
+        {
+            if (transaction.HasStarted()) transaction.RollBack();
+        }
+    }
+
     static Jump JumpOf(Document doc, BypassRequest r)
     {
         Element e = HostElement(doc, new ElementRef("", r.Id));
@@ -996,11 +1054,33 @@ public sealed class RevitModelSource : IModelSource
                 }
         if (to < 0 || from > length) throw new ArgumentException("The obstacle is not beside this piece: it lies beyond one of its ends. Give the straight piece that passes by the obstacle.");
 
+        // The fittings take part of each straight piece: the offset and the raised part must leave a
+        // straight piece between them, or the modelling program drops the ramps and the run falls apart.
+        XYZ side = aside.Normalize();
+        Bends bends = MeasureBends(doc, piece, p0, along, side, r.AngleDeg);
+        double straight = MinStraightMm / FeetToMm;
+        double sin = r.AngleDeg >= 89.5 ? 1 : Math.Sin(r.AngleDeg * Math.PI / 180);
+        double minRise = Math.Ceiling((Math.Max(bends.A + bends.B, bends.C + bends.D) + straight) * sin * FeetToMm / 10) * 10 / FeetToMm;
+        double? requested = null;
+        if (rise < minRise - 1e-9)
+        {
+            requested = rise;
+            rise = minRise;
+            aside = side.Multiply(rise);
+        }
         double margin = r.MarginMm / FeetToMm;
+        double needTop = bends.B + bends.C + straight;
+        bool longer = false;
+        if (to - from + 2 * margin < needTop)
+        {
+            margin = Math.Ceiling((needTop - (to - from)) / 2 * FeetToMm / 10) * 10 / FeetToMm;
+            longer = true;
+        }
         double ramp = r.AngleDeg >= 89.5 ? 0 : rise / Math.Tan(r.AngleDeg * Math.PI / 180);
         double topFrom = from - margin, topTo = to + margin;
         double leaves = topFrom - ramp, returns = topTo + ramp;
-        double room = Math.Max(SizeMm(piece) ?? 0, 100) / FeetToMm; // what must stay of the piece at each end, for the fitting
+        // What must stay of the line at each end: the fitting, and a straight piece before it.
+        double roomStart = bends.A + straight, roomEnd = bends.D + straight;
 
         // When the jump does not fit in the piece, the pieces that go on in the same line are taken in.
         // Everything is measured along the piece asked for, from its start: lo and hi are the ends of the line.
@@ -1008,7 +1088,7 @@ public sealed class RevitModelSource : IModelSource
         var couplings = new List<Element>();
         double lo = 0, hi = length;
         XYZ q0 = p0, q1 = p1;
-        while (returns > hi - room && pieces.Count < MostPiecesInLine && InLine(pieces[^1], q1, along) is { } after)
+        while (returns > hi - roomEnd && pieces.Count < MostPiecesInLine && InLine(pieces[^1], q1, along) is { } after)
         {
             pieces.Add(after.Piece);
             couplings.AddRange(after.Between);
@@ -1016,16 +1096,16 @@ public sealed class RevitModelSource : IModelSource
             hi = q1.Subtract(p0).DotProduct(along);
         }
         XYZ back = along.Multiply(-1);
-        while (leaves < lo + room && pieces.Count < MostPiecesInLine && InLine(pieces[0], q0, back) is { } before)
+        while (leaves < lo + roomStart && pieces.Count < MostPiecesInLine && InLine(pieces[0], q0, back) is { } before)
         {
             pieces.Insert(0, before.Piece);
             couplings.AddRange(before.Between);
             q0 = before.Far;
             lo = q0.Subtract(p0).DotProduct(along);
         }
-        if (leaves < lo + room || returns > hi - room)
+        if (leaves < lo + roomStart || returns > hi - roomEnd)
             throw new InvalidOperationException(
-                $"The jump does not fit: it would leave the line {(leaves - lo) * FeetToMm:0} mm from its start and come back at {(returns - lo) * FeetToMm:0} mm, on a line {(hi - lo) * FeetToMm:0} mm long ({pieces.Count} {(pieces.Count == 1 ? "piece" : "pieces in line")}) of which {room * FeetToMm:0} mm must stay at each end. " +
+                $"The jump does not fit: it would leave the line {(leaves - lo) * FeetToMm:0} mm from its start and come back at {(returns - lo) * FeetToMm:0} mm, on a line {(hi - lo) * FeetToMm:0} mm long ({pieces.Count} {(pieces.Count == 1 ? "piece" : "pieces in line")}) of which {roomStart * FeetToMm:0} mm must stay at the start and {roomEnd * FeetToMm:0} mm at the end, for the fittings. " +
                 "No other piece of the same type and size goes on in the same line. Use a steeper angle or a smaller margin, or move the run instead.");
 
         XYZ At(double t) => p0.Add(along.Multiply(t));
@@ -1039,6 +1119,8 @@ public sealed class RevitModelSource : IModelSource
         {
             Kind = kind,
             LengthMm = Math.Round((hi - lo) * FeetToMm), RiseMm = Math.Round(rise * FeetToMm),
+            RequestedRiseMm = requested is double was ? Math.Round(was * FeetToMm) : null, MinRiseMm = Math.Round(minRise * FeetToMm),
+            FittingMm = Math.Round(new[] { bends.A, bends.B, bends.C, bends.D }.Max() * FeetToMm), MarginMm = Math.Round(margin * FeetToMm),
             LeavesAtMm = Math.Round((leaves - lo) * FeetToMm), ReturnsAtMm = Math.Round((returns - lo) * FeetToMm), TopLengthMm = Math.Round((topTo - topFrom) * FeetToMm),
             Pieces = pieces.Select(p => p.Id.Value).ToList(),
         };
@@ -1071,6 +1153,10 @@ public sealed class RevitModelSource : IModelSource
             if (pieces.Any(one => SitsOn(point, one))) Place(loose, false);
         jump.Plan.Touched.AddRange(jump.Plan.Carried);
 
+        if (requested is double wanted)
+            jump.Plan.Warnings.Add($"The offset asked for, {wanted * FeetToMm:0} mm, leaves no straight piece between the fittings of the ramps: it was raised to {rise * FeetToMm:0} mm, the least that keeps the run joined with these fittings.");
+        if (longer)
+            jump.Plan.Warnings.Add($"The raised part was made longer, {margin * FeetToMm:0} mm before and after the obstacle, so that its two fittings fit.");
         if (kind is "pipe" or "duct")
             jump.Plan.Warnings.Add("Insulation and lining are not put on the new pieces and fittings: they are added by hand.");
         if (jump.Plan.Lost.Count > 0)
@@ -1171,6 +1257,11 @@ public sealed class RevitModelSource : IModelSource
             foreach ((MEPCurve one, MEPCurve two, XYZ at) in new[] { (piece, up, jump.A), (up, top, jump.B), (top, down, jump.C), (down, tail, jump.D) })
                 fittings.Add(doc.Create.NewElbowFitting(EndAt(one, at), EndAt(two, at)));
             doc.Regenerate();
+
+            // The run must still be one: every straight piece there, every fitting joined on both sides.
+            List<ElementId> pieceIds = segments.Select(x => x.Id).Append(piece.Id).ToList();
+            if (pieceIds.Any(id => doc.GetElement(id) is not MEPCurve) || fittings.Any(x => EndConnectors(x).Any(c => !c.IsConnected)))
+                throw new InvalidOperationException("the jump would not stay joined: a straight piece was swallowed by the fittings.");
 
             string kind = jump.Plan.Kind;
             var copied = new List<string>();

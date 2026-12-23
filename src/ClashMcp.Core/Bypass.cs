@@ -32,6 +32,13 @@ public sealed class BypassPlan
     /// <summary>The length of the line the jump is made in: the piece, and those in line with it that were taken in.</summary>
     public double LengthMm { get; set; }
     public double RiseMm { get; set; }
+    /// <summary>The offset asked for, when it was raised to the least that leaves a straight piece between the fittings of each ramp.</summary>
+    public double? RequestedRiseMm { get; set; }
+    /// <summary>The least offset that keeps the run joined with these fittings, and how much of a straight piece each fitting takes.</summary>
+    public double MinRiseMm { get; set; }
+    public double FittingMm { get; set; }
+    /// <summary>The margin used: more than asked when the two fittings of the raised part would not fit.</summary>
+    public double MarginMm { get; set; }
     /// <summary>Distances along the line, from its start, where it leaves its line and where it is back on it.</summary>
     public double LeavesAtMm { get; set; }
     public double ReturnsAtMm { get; set; }
@@ -84,6 +91,10 @@ public sealed class BypassOutcome
     public string Kind { get; set; } = "";
     public double LengthMm { get; set; }
     public double RiseMm { get; set; }
+    /// <summary>Set when the offset asked for was too small for the fittings and was raised to MinRiseMm.</summary>
+    public double? RequestedRiseMm { get; set; }
+    public double MinRiseMm { get; set; }
+    public double FittingMm { get; set; }
     public double LeavesAtMm { get; set; }
     public double ReturnsAtMm { get; set; }
     public double TopLengthMm { get; set; }

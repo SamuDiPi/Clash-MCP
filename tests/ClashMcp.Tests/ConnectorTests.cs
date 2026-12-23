@@ -546,6 +546,13 @@ public class ConnectorTests
         Assert.False(service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 300).Applied);
         Assert.Null(source.Jumped);
         approver.Answer = Decision.Approved;
+        // The offset asked for was too small for the fittings: the answer says so.
+        source.Jump.RequestedRiseMm = 120;
+        source.Jump.MinRiseMm = 300;
+        source.Jump.MarginMm = 180;
+        BypassOutcome raised = service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 120);
+        Assert.Equal((120d, 300d, 300d, 180d), (raised.RequestedRiseMm!.Value, raised.RiseMm, raised.MinRiseMm, raised.MarginMm));
+
         BypassOutcome done = service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 300, 150, 30);
         Assert.True(done.Applied);
         Assert.Equal((150, 30), (source.Jumped!.MarginMm, source.Jumped.AngleDeg));

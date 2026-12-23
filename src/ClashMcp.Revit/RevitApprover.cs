@@ -116,6 +116,8 @@ public sealed class RevitApprover : IApprover
         text.AppendLine();
         text.AppendLine($"Lascia il suo asse a {o.LeavesAtMm:0} mm dall'inizio e ci torna a {o.ReturnsAtMm:0} mm.");
         text.AppendLine($"Scostamento: {o.RiseMm:0} mm, rampe a {o.AngleDeg:0}°, tratto scostato lungo {o.TopLengthMm:0} mm ({o.MarginMm:0} mm prima e dopo l'ostacolo).");
+        if (o.RequestedRiseMm is double asked)
+            text.AppendLine($"Lo scostamento richiesto era {asked:0} mm: è stato portato a {o.RiseMm:0} mm perché tra le curve di ogni rampa resti un tratto dritto e lo scavallo resti unito.");
         text.AppendLine($"Vengono creati {o.NewSegments} tratti rettilinei e 4 raccordi nuovi.");
         if (o.Removed is { Count: > 0 } removed)
             text.AppendLine($"Vengono ELIMINATI {removed.Count} elementi tra i tratti in fila (giunti e tratti interi): {string.Join(", ", removed.Take(12))}");

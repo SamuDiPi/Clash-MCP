@@ -1036,7 +1036,8 @@ public sealed class ClashService
         {
             Id = id, Obstacle = obstacle.Id, Kind = plan.Kind,
             LengthMm = plan.LengthMm, RiseMm = plan.RiseMm, LeavesAtMm = plan.LeavesAtMm, ReturnsAtMm = plan.ReturnsAtMm, TopLengthMm = plan.TopLengthMm,
-            MarginMm = margin, AngleDeg = angle,
+            RequestedRiseMm = plan.RequestedRiseMm, MinRiseMm = plan.MinRiseMm, FittingMm = plan.FittingMm,
+            MarginMm = plan.MarginMm > 0 ? plan.MarginMm : margin, AngleDeg = angle,
             Parameters = KeptParameters.Names(plan.Kind),
             NewSegments = plan.Pieces.Count > 1 ? 3 : 4,
             Pieces = plan.Pieces.Count > 1 ? plan.Pieces : null,

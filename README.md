@@ -276,6 +276,8 @@ L'assistente indica il tratto rettilineo, l'ostacolo, di quanto scostarsi, l'ang
 - vengono creati **4 tratti rettilinei** (rampa, tratto scostato, rampa, resto del tratto) e **4 raccordi**;
 - quello che era collegato in fondo al tratto resta collegato.
 
+**Resta sempre unito.** Prima di disegnare lo scavallo vengono misurati i raccordi veri di quel tipo e di quella misura, per quella piega. Se lo scostamento richiesto è troppo piccolo perché tra le due curve di ogni rampa resti un tratto dritto (almeno 50 mm), viene alzato al minimo che serve, arrotondato ai 10 mm, e la prova lo dice. Lo stesso per il tratto scostato, se le sue due curve non ci stanno. Dopo la costruzione si controlla che tutti i tratti ci siano e che ogni raccordo sia collegato dalle due parti: se no, non cambia niente.
+
 **Più tratti in fila.** Se lo scavallo non ci sta in un tratto solo, vengono presi anche i tratti che proseguono sulla stessa linea, dello stesso tipo e della stessa misura (fino a 8): il primo e l'ultimo restano e vengono accorciati, i giunti e i tratti interi in mezzo vengono eliminati, e i tratti nuovi sono 3. La finestra di Revit dice quali elementi vengono eliminati.
 
 **Quello che sta sopra.** Scatole e apparecchi fissati o appoggiati sul pezzo che viene scostato si spostano con lui. Quelli che stanno sulle rampe restano dove sono e vengono elencati, da sistemare a mano. Quelli fissati su un tratto che viene eliminato vengono eliminati da Revit insieme al tratto: la finestra li elenca prima.
@@ -297,7 +299,7 @@ Limiti:
 - per tubazioni e canali i raccordi prendono solo il workset, e isolamento e rivestimento non vengono rifatti sui nuovi tratti;
 - un elemento fissato su una faccia può non lasciarsi spostare: in quel caso l'assistente lo dice con il suo ID;
 - la prova controlla i nuovi tratti rettilinei, non i raccordi;
-- il tipo della passerella o del tubo deve avere i raccordi per quella piega, altrimenti Revit rifiuta e non cambia niente;
+- il tipo della passerella o del tubo deve avere i raccordi per quella piega, altrimenti la prova lo dice e non cambia niente;
 - quello che è collegato a una scatola che si sposta (per esempio un tubo protettivo) non la segue: va sistemato a mano.
 
 ## Regole base per la progettazione integrata
