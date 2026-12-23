@@ -52,8 +52,12 @@ public static class Capabilities
 
         new("Documenti", "Prepara la richiesta fori per strutturista e architetto: elemento attraversato, impianto, misura, quota. Unisce i fori vicini in asole e segnala quelli da sigillare negli elementi con resistenza al fuoco.",
             "Prepara la richiesta fori.", "Prepara la richiesta fori"),
-        new("Documenti", "Scrive il verbale della riunione di coordinamento in una pagina da stampare, con le decisioni da prendere e le immagini.",
+        new("Documenti", "Scrive il verbale della riunione di coordinamento in PDF: modello di riferimento e modelli collegati, decisioni da prendere con un'immagine di ogni interferenza, gruppi principali con la loro vista nel modello.",
             "Prepara la riunione di coordinamento.", "Prepara la riunione di coordinamento"),
+        new("Vista", "Colora la vista 3D del registro per gravità o per stato delle interferenze, e la ricolora a ogni controllo.",
+            "Colora la vista per gravità."),
+        new("Vista", "Salva nel modello una vista 3D per ogni gruppo principale, con gli stessi nomi del verbale.",
+            "Salva una vista per ogni gruppo principale."),
         new("Documenti", "Esporta le interferenze in BCF per gli altri programmi e in tabella per Excel.",
             "Esporta le interferenze critiche in BCF."),
 

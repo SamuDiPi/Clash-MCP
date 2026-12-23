@@ -2329,17 +2329,7 @@ public sealed class RevitModelSource : IModelSource
     {
         Document doc = ActiveDoc(app);
         UIDocument ui = app.ActiveUIDocument;
-        List<ModelPart> parts = Parts(doc, true);
-        Box box = Box.Empty;
-        var hostIds = new List<ElementId>();
-        foreach (ElementRef r in elements)
-        {
-            ModelPart? part = parts.FirstOrDefault(p => string.Equals(p.Name, r.Document, StringComparison.OrdinalIgnoreCase));
-            Element? e = part?.Doc.GetElement(new ElementId(r.Id));
-            if (part is null || e is null) continue;
-            box = box.Union(Box.Of(e.get_BoundingBox(null), part.IsHost ? null : part.ToHost));
-            if (part.IsHost) hostIds.Add(e.Id);
-        }
+        (Box box, List<ElementId> hostIds) = Frame(Parts(doc, true), elements);
         if (box.IsEmpty) throw new InvalidOperationException("None of these elements is in the model any more. Run the test again.");
 
         View3D view;
@@ -2350,16 +2340,7 @@ public sealed class RevitModelSource : IModelSource
                        .FirstOrDefault(v => !v.IsTemplate && v.Name == ViewName);
             view = existing ?? CreateView(doc);
             MatchPhase(doc, view, existing is null);
-            if (sectionBox)
-            {
-                box = box.Grow(1.5); // feet, about half a metre around the elements
-                view.IsSectionBoxActive = true;
-                view.SetSectionBox(new BoundingBoxXYZ
-                {
-                    Min = new XYZ(box.MinX, box.MinY, box.MinZ),
-                    Max = new XYZ(box.MaxX, box.MaxY, box.MaxZ),
-                });
-            }
+            if (sectionBox) Cut(view, box);
             else view.IsSectionBoxActive = false;
             Outline(doc, view, hostIds);
             transaction.Commit();
@@ -2374,8 +2355,133 @@ public sealed class RevitModelSource : IModelSource
         return image != ImageKind.None && sectionBox ? Picture(doc, view, image) : null;
     });
 
+    /// <summary>The box of the elements in host coordinates, and those of them that are in the host model.</summary>
+    static (Box Box, List<ElementId> HostIds) Frame(List<ModelPart> parts, IReadOnlyList<ElementRef> elements)
+    {
+        Box box = Box.Empty;
+        var hostIds = new List<ElementId>();
+        foreach (ElementRef r in elements)
+        {
+            ModelPart? part = parts.FirstOrDefault(p => string.Equals(p.Name, r.Document, StringComparison.OrdinalIgnoreCase));
+            Element? e = part?.Doc.GetElement(new ElementId(r.Id));
+            if (part is null || e is null) continue;
+            box = box.Union(Box.Of(e.get_BoundingBox(null), part.IsHost ? null : part.ToHost));
+            if (part.IsHost) hostIds.Add(e.Id);
+        }
+        return (box, hostIds);
+    }
+
+    /// <summary>Cuts the view around the box, with about half a metre all around.</summary>
+    static void Cut(View3D view, Box box)
+    {
+        box = box.Grow(1.5); // feet
+        view.IsSectionBoxActive = true;
+        view.SetSectionBox(new BoundingBoxXYZ
+        {
+            Min = new XYZ(box.MinX, box.MinY, box.MinZ),
+            Max = new XYZ(box.MaxX, box.MaxY, box.MaxZ),
+        });
+    }
+
     string _outlinedIn = "";
     List<ElementId> _outlined = new();
+    /// <summary>The colours put in the view of the register, by element, so that an outline taken away gives them back.</summary>
+    string _coloredIn = "";
+    Dictionary<long, Color> _colors = new();
+    ElementId? _solid;
+
+    Color? ColorOf(Document doc, ElementId id) => _coloredIn == doc.Title && _colors.TryGetValue(id.Value, out Color? c) ? c : null;
+
+    /// <summary>The look of a coloured element: lines and faces of the colour, faces filled solid.</summary>
+    static OverrideGraphicSettings Colored(Color c, ElementId? solid)
+    {
+        var o = new OverrideGraphicSettings();
+        o.SetProjectionLineColor(c);
+        if (solid is not null)
+        {
+            o.SetSurfaceForegroundPatternId(solid);
+            o.SetSurfaceForegroundPatternColor(c);
+            o.SetCutForegroundPatternId(solid);
+            o.SetCutForegroundPatternColor(c);
+        }
+        return o;
+    }
+
+    static ElementId? SolidFill(Document doc) =>
+        new FilteredElementCollector(doc).OfClass(typeof(FillPatternElement)).Cast<FillPatternElement>()
+            .FirstOrDefault(f => f.GetFillPattern().IsSolidFill)?.Id;
+
+    public ColorResult ColorView(IReadOnlyList<ElementColor> colors, IReadOnlyList<ElementRef> previous) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        var result = new ColorResult { View = ViewName };
+        var now = new Dictionary<long, Color>();
+        foreach (ElementColor c in colors)
+        {
+            if (c.Element.Document.Length > 0) { result.Linked++; continue; }
+            if (doc.GetElement(new ElementId(c.Element.Id)) is null) { result.Missing++; continue; }
+            now[c.Element.Id] = new Color(c.R, c.G, c.B);
+        }
+        using (var transaction = new Transaction(doc, "Clash-MCP: colori della vista"))
+        {
+            transaction.Start();
+            View3D? existing = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>()
+                       .FirstOrDefault(v => !v.IsTemplate && v.Name == ViewName);
+            View3D view = existing ?? CreateView(doc);
+            if (existing is null) MatchPhase(doc, view, true);
+            ElementId? solid = SolidFill(doc);
+            foreach (ElementRef r in previous)
+            {
+                if (r.Document.Length > 0 || now.ContainsKey(r.Id) || doc.GetElement(new ElementId(r.Id)) is null) continue;
+                try { view.SetElementOverrides(new ElementId(r.Id), new OverrideGraphicSettings()); result.Cleared++; }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { }
+            }
+            foreach ((long id, Color color) in now)
+            {
+                try { view.SetElementOverrides(new ElementId(id), Colored(color, solid)); result.Colored++; }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { result.Missing++; } // an element the view cannot draw
+            }
+            transaction.Commit();
+            _solid = solid;
+        }
+        _colors = now;
+        _coloredIn = doc.Title;
+        return result;
+    });
+
+    public List<GroupViewResult> SaveViews(IReadOnlyList<GroupView> views) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        List<ModelPart> parts = Parts(doc, true);
+        var results = new List<GroupViewResult>();
+        using var transaction = new Transaction(doc, "Clash-MCP: viste dei gruppi");
+        transaction.Start();
+        List<View3D> all = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>().Where(v => !v.IsTemplate).ToList();
+        foreach (GroupView g in views)
+        {
+            (Box box, _) = Frame(parts, g.Elements);
+            if (box.IsEmpty) { results.Add(new GroupViewResult { Name = g.Name, Outcome = "missing" }); continue; }
+            View3D? existing = all.FirstOrDefault(v => v.Name == g.Name);
+            View3D? view = existing;
+            try
+            {
+                view ??= CreateView(doc, g.Name);
+                MatchPhase(doc, view, existing is null);
+                Cut(view, box);
+                results.Add(new GroupViewResult { Name = g.Name, Outcome = existing is null ? "created" : "updated" });
+                if (existing is null) all.Add(view);
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException e)
+            {
+                // Most often the name is taken by a view of another kind: the new view is taken away again.
+                if (existing is null && view is not null) doc.Delete(view.Id);
+                Log.Write($"vista del gruppo '{g.Name}' non salvata: {e.Message}");
+                results.Add(new GroupViewResult { Name = g.Name, Outcome = "refused" });
+            }
+        }
+        transaction.Commit();
+        return results;
+    });
 
     /// <summary>
     /// Draws the shown elements with thick red edges in the view of the register, so that they stand out
@@ -2383,13 +2489,18 @@ public sealed class RevitModelSource : IModelSource
     /// </summary>
     void Outline(Document doc, View3D view, List<ElementId> ids)
     {
+        // An element coloured by the register keeps its colour under the outline and gets it back after.
         if (_outlinedIn == doc.Title)
             foreach (ElementId old in _outlined)
-                if (doc.GetElement(old) is not null) view.SetElementOverrides(old, new OverrideGraphicSettings());
-        var red = new OverrideGraphicSettings();
-        red.SetProjectionLineColor(new Color(220, 0, 0));
-        red.SetProjectionLineWeight(6);
-        foreach (ElementId id in ids) view.SetElementOverrides(id, red);
+                if (doc.GetElement(old) is not null)
+                    view.SetElementOverrides(old, ColorOf(doc, old) is Color kept ? Colored(kept, _solid) : new OverrideGraphicSettings());
+        foreach (ElementId id in ids)
+        {
+            OverrideGraphicSettings red = ColorOf(doc, id) is Color c ? Colored(c, _solid) : new OverrideGraphicSettings();
+            red.SetProjectionLineColor(new Color(220, 0, 0));
+            red.SetProjectionLineWeight(6);
+            view.SetElementOverrides(id, red);
+        }
         _outlined = ids.ToList();
         _outlinedIn = doc.Title;
     }
@@ -2476,12 +2587,17 @@ public sealed class RevitModelSource : IModelSource
         }
     }
 
-    static View3D CreateView(Document doc)
+    static View3D CreateView(Document doc, string name = ViewName)
     {
         ViewFamilyType type = new FilteredElementCollector(doc).OfClass(typeof(ViewFamilyType)).Cast<ViewFamilyType>()
             .First(t => t.ViewFamily == ViewFamily.ThreeDimensional);
         View3D view = View3D.CreateIsometric(doc, type.Id);
-        view.Name = ViewName;
+        try { view.Name = name; }
+        catch (Autodesk.Revit.Exceptions.ApplicationException)
+        {
+            doc.Delete(view.Id); // a view without its name would only be in the way
+            throw;
+        }
         return view;
     }
 }

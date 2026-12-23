@@ -348,6 +348,8 @@ public sealed class ProjectData
     public List<RunRecord> Runs { get; set; } = new();
     /// <summary>The limits for buried networks, as the person at the model approved them.</summary>
     public BuriedSettings? Buried { get; set; }
+    /// <summary>The colours put in the view of the register, renewed after each run; null when there are none.</summary>
+    public ViewColoring? Colors { get; set; }
 }
 
 public sealed class ModelInfo

@@ -86,6 +86,8 @@ public static class Tools
         ["export_bcf"] = ("Esporta in BCF", ToolKind.Write),
         ["export_csv"] = ("Esporta in tabella", ToolKind.Write),
         ["export_report"] = ("Verbale di coordinamento", ToolKind.Write),
+        ["color_view"] = ("Colora la vista delle interferenze", ToolKind.Write),
+        ["save_group_views"] = ("Salva una vista per gruppo", ToolKind.Write),
     };
 
     static ToolDef Describe(ToolDef tool) =>
@@ -557,17 +559,48 @@ public static class Tools
                 }),
 
             new("export_report",
-                "Writes the report for a coordination meeting as one HTML page in the clash-export folder next to the register: open clashes by severity and by test, what changed since a date, the proposals waiting for an answer, the critical and major clashes to decide on with their ids, the main groups, the request for openings and the findings on buried networks. It opens in any browser and prints to PDF from there. With snapshots=true the main groups get a picture each, which moves the view of the model once per group (at most 12). The page is in Italian. Tell the user where the file is.",
+                $"Writes the report for a coordination meeting in the clash-export folder next to the register, as PDF (default) or as one HTML page: the model of reference and the linked models involved, open clashes by severity and by test, what changed since a date, the proposals waiting for an answer, the critical and major clashes to decide on with their ids and the model of each element, the main groups, the request for openings and the findings on buried networks. With snapshots=true each clash to decide on gets a short picture (the first {ClashService.MaxClashPictures}) and the main groups get one too, at most {ClashService.MaxReportPictures} pictures in all: the view of the model moves once per picture, so it takes a while. With saveViews=true a 3D view is saved in the model for each main group and its name goes in the report. The report is in Italian. Tell the user where the file is.",
                 Schema(Props(
                     ("fileName", Str("File name without folder.")),
                     ("title", Str("Title of the report. Default: Verbale di coordinamento.")),
                     ("since", Str("Start of the period for 'what changed', e.g. 2026-12-14. Default: the last working session.")),
-                    ("snapshots", Bool("Also put a picture of each main group. Default false."))), "fileName"),
+                    ("snapshots", Bool("Put a short picture of the clashes to decide on and of the main groups. Default false.")),
+                    ("format", Str("pdf or html. Default pdf.")),
+                    ("saveViews", Bool("Also save a 3D view in the model for each main group, named as in the report. Default false."))), "fileName"),
                 (s, a) =>
                 {
-                    (string path, int groups, int pictures) = s.ExportReport(a.Str("fileName") ?? "", a.Str("title"), ParseDate(a.Str("since")), a.Flag("snapshots") ?? false);
-                    return new { path, groups, pictures };
+                    (string path, int groups, int pictures, int views) = s.ExportReport(a.Str("fileName") ?? "", a.Str("title"), ParseDate(a.Str("since")),
+                        a.Flag("snapshots") ?? false, a.Str("format") ?? "pdf", a.Flag("saveViews") ?? false);
+                    return new { path, groups, pictures, views };
                 }),
+
+            new("color_view",
+                "Colours the elements of the open clashes in the 3D view of the register (the view named Clash-MCP), by the worst severity of their clashes (critical red, major orange, minor yellow, negligible grey, not classified purple) or by status (new red, active orange, accepted green). The colours are put again after each run of a test, until by=none takes them away. Only the look of that view changes, not the model, so no confirmation is asked. Elements of linked models cannot be coloured one by one: the answer counts them, tell the user.",
+                Schema(Props(
+                    ("by", Str("severity, status, or none to take the colours away.")),
+                    ("test", Str("Only the clashes of this test. Default: all tests."))), "by"),
+                (s, a) =>
+                {
+                    (ColorResult r, string by, string? test) = s.ColorView(a.Str("by") ?? "", a.Str("test"));
+                    return new
+                    {
+                        view = r.View, by, test, colored = r.Colored, linked = r.Linked, missing = r.Missing, cleared = r.Cleared,
+                        legend = by == "severity"
+                            ? Enum.GetValues<Severity>().Reverse().Select(v => new { value = v.ToString(), color = Palette.Name(v) }).ToArray()
+                            : by == "status"
+                                ? new[] { ClashStatus.New, ClashStatus.Active, ClashStatus.Approved }.Select(v => new { value = v.ToString(), color = Palette.Name(v) }).ToArray()
+                                : null,
+                        renewedAfterEachRun = by != "none",
+                    };
+                }),
+
+            new("save_group_views",
+                "Saves a 3D view in the model for each main group of open clashes (not negligible, the worst first, then the largest): the same groups and the same names as the report, like 'Clash-MCP - Tubazioni ... (12345)'. Each view is cut around the elements of its group and takes the phase and the phase filter of the project. A view with the same name is updated; views are never deleted, also when their group is solved: tell the user they can delete those by hand.",
+                Schema(Props(
+                    ("test", Str("Only the groups of this test. Default: all tests.")),
+                    ("max", Num("How many groups, 1 to 50. Default 15.")))),
+                (s, a) => s.SaveGroupViews(a.Str("test"), (int)(a.Number("max") ?? 15))
+                           .Select(v => new { name = v.View.Name, outcome = v.View.Outcome, test = v.Test, group = v.Group, clashes = v.Clashes }).ToList()),
         };
     }
 

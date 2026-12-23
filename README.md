@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.5.0-beta.1, in prova.
+Versione 0.6.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
@@ -250,7 +250,16 @@ Un controllo può cercare, invece delle sovrapposizioni, lo **spazio che deve re
 
 ## Verbale di coordinamento
 
-Il comando pronto **Prepara la riunione di coordinamento** può scrivere un verbale in una pagina sola: interferenze aperte per gravità e per controllo, cosa è cambiato da una data, proposte in attesa, interferenze critiche e importanti da decidere con i loro ID, gruppi principali con un'immagine ciascuno, richiesta fori e reti interrate. È un file che si apre con qualsiasi browser e da lì si stampa in PDF.
+Il comando pronto **Prepara la riunione di coordinamento** può scrivere il verbale in **PDF** (oppure, a richiesta, in una pagina HTML): interferenze aperte per gravità e per controllo, cosa è cambiato da una data, proposte in attesa, interferenze critiche e importanti da decidere con i loro ID, gruppi principali, richiesta fori e reti interrate. Il file va nella cartella clash-export accanto al registro.
+
+- **Modello di riferimento**: in testa il modello aperto e i modelli collegati che hanno elementi in interferenza; in ogni riga il modello di ciascun elemento.
+- **Immagini**: se le chiedi, ogni interferenza da decidere ha una breve immagine del punto nel modello (le prime 16), e i gruppi principali la loro; al massimo 24 immagini. Ogni immagine sposta la vista di Revit, quindi ci vuole qualche istante per ciascuna.
+- **Viste dei gruppi**: se lo chiedi, per ogni gruppo principale viene salvata nel modello una vista 3D tagliata intorno ai suoi elementi, con lo stesso nome scritto nel verbale (per esempio «Clash-MCP - Tubazioni Tubo acciaio DN 150 (123456)»). Si può fare anche da sola: «Salva una vista per ogni gruppo principale». Una vista con lo stesso nome viene aggiornata; le viste non vengono mai cancellate, nemmeno quando il gruppo è risolto: quelle si cancellano a mano.
+- Il PDF è scritto dal programma stesso, senza librerie esterne, con i caratteri standard che ogni lettore PDF ha.
+
+## Colori nella vista del registro
+
+«Colora la vista per gravità» colora nella vista 3D **Clash-MCP** gli elementi delle interferenze aperte secondo la più grave delle loro interferenze: critica rosso, importante arancione, lieve giallo, trascurabile grigio, da classificare viola. «Per stato» usa invece nuova rosso, attiva arancione, accettata verde. I colori vengono rimessi a ogni controllo, finché non chiedi di toglierli. Cambia solo l'aspetto di quella vista, non il modello. Gli elementi dei modelli collegati non si possono colorare uno per uno: il numero viene detto.
 
 ## Richiesta fori
 

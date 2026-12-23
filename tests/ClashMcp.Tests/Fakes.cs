@@ -12,6 +12,10 @@ sealed class FakeSource : IModelSource
     /// <summary>The picture a view gives when one is asked for; null when it cannot be taken.</summary>
     public byte[]? Picture;
     public ImageKind LastImage;
+    /// <summary>The colours the view of the register has now, and the views saved in the model.</summary>
+    public Dictionary<ElementRef, (byte R, byte G, byte B)> Colored = new();
+    public int ColorCalls;
+    public Dictionary<string, List<ElementRef>> Views = new();
     public List<string> Warnings = new();
     public List<GeometryPart> Parts = new();
     /// <summary>When set, a search asked with OnlyChanged checks only these elements.</summary>
@@ -137,6 +141,28 @@ sealed class FakeSource : IModelSource
 
     public ElementInfo? GetElement(ElementRef element) =>
         Next.SelectMany(c => new[] { c.A, c.B }).FirstOrDefault(e => e.Id == element.Id && e.Document == element.Document);
+
+    public ColorResult ColorView(IReadOnlyList<ElementColor> colors, IReadOnlyList<ElementRef> previous)
+    {
+        ColorCalls++;
+        var result = new ColorResult { View = "Clash-MCP" };
+        foreach (ElementRef r in previous)
+            if (Colored.Remove(r)) result.Cleared++;
+        foreach (ElementColor c in colors)
+        {
+            if (c.Element.Document.Length > 0) { result.Linked++; continue; }
+            Colored[c.Element] = (c.R, c.G, c.B);
+            result.Colored++;
+        }
+        return result;
+    }
+
+    public List<GroupViewResult> SaveViews(IReadOnlyList<GroupView> views) => views.Select(v =>
+    {
+        string outcome = Views.ContainsKey(v.Name) ? "updated" : "created";
+        Views[v.Name] = v.Elements.ToList();
+        return new GroupViewResult { Name = v.Name, Outcome = outcome };
+    }).ToList();
 
     public ViewImage? Show(IReadOnlyList<ElementRef> elements, bool sectionBox, ImageKind image = ImageKind.None)
     {

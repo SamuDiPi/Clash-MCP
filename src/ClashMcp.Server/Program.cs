@@ -237,7 +237,8 @@ public sealed class McpServer
         "To change elements into another type of the same category, or straight pieces into another size, use list_types, try_replace and apply_replace; the user picks the type and the size. " +
         "Buried networks are checked on distances, depth, slope and stretches between chambers with check_buried, after the user gave the limits: never propose those values yourself. " +
         "Crossings of structure, slabs and walls can be read as a request for openings with list_openings; the margin around each installation is asked to the user. " +
-        "For a meeting, export_report writes one printable page with the numbers, the decisions to take and the pictures. " +
+        "For a meeting, export_report writes the report as PDF (or HTML) with the model of reference, the numbers, the decisions to take with a short picture of each clash, and the main groups; saveViews also saves a 3D view per main group, which save_group_views does on its own. " +
+        "color_view colours the view of the register by severity or by status and keeps doing it after each run; elements of linked models cannot be coloured. " +
         "Tests look at the model as the views of the project show it: elements demolished earlier or of a later phase are not checked, unless the test says phase '*'. " +
         "At the first check of a model offer the base rules for integrated design (list_base_rules): they clear the contacts that are there by construction and rank the rest, so that the disciplines can be read together without false clashes. " +
         "For what changed over time use changes_since, not your memory of earlier answers. " +

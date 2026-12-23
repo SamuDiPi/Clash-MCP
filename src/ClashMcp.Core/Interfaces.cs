@@ -98,6 +98,19 @@ public interface IModelSource
     /// picture of that view, or null when it could not be taken.
     /// </summary>
     ViewImage? Show(IReadOnlyList<ElementRef> elements, bool sectionBox, ImageKind image = ImageKind.None);
+
+    /// <summary>
+    /// Colours elements of the host model in the 3D view of the register, after giving their normal look
+    /// back to the <paramref name="previous"/> ones. An empty list of colours only takes the old ones away.
+    /// The model itself does not change: only the look of that view.
+    /// </summary>
+    ColorResult ColorView(IReadOnlyList<ElementColor> colors, IReadOnlyList<ElementRef> previous);
+
+    /// <summary>
+    /// Creates a 3D view for each group, or updates the view with the same name, cut around its elements
+    /// and with the phase of the project. Views are never deleted.
+    /// </summary>
+    List<GroupViewResult> SaveViews(IReadOnlyList<GroupView> views);
 }
 
 public sealed class SearchOptions

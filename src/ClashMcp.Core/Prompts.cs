@@ -111,7 +111,8 @@ public static class Prompts
             " 2) Dimmi cosa è cambiato nel periodo: nuove, risolte, ricomparse, accettate, per coppia di categorie, e il numero di aperte all'inizio e adesso." +
             " 3) Elenca i gruppi aperti di gravità critica e maggiore, con elemento, livello, responsabile e nota. Segnala quelli senza responsabile." +
             " 4) Scrivi un riepilogo di una pagina, pronto da incollare in un verbale: prima i numeri, poi i punti da decidere in riunione, uno per riga." +
-            " 5) Chiedimi se preparare il verbale in pagina unica da stampare, con o senza immagini dei gruppi principali, e se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro.",
+            " 5) Chiedimi se preparare il verbale in PDF (o in pagina HTML), con o senza le immagini delle interferenze e dei gruppi principali, se salvare nel modello una vista per ogni gruppo principale, e se esportare il file BCF e la tabella da mandare agli altri progettisti, e con quale filtro." +
+            " 6) Chiedimi se colorare la vista del registro per gravità o per stato, così in riunione si vede subito dove sono i problemi.",
             new PromptArgument("dal", "Data di inizio del periodo, per esempio 2026-12-14. Vuoto: l'ultima sessione di lavoro.")),
 
         new("regole-base", "Imposta le regole base tra le discipline",

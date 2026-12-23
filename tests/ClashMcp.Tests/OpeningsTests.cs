@@ -147,7 +147,7 @@ public class MeetingTests
         service.ApplyBaseRules(new[] { "B20" }, "assistant");
         source.Picture = new byte[] { 1, 2, 3 };
 
-        (string path, int groups, int pictures) = service.ExportReport("verbale", "Riunione <12>", null, snapshots: true);
+        (string path, int groups, int pictures, _) = service.ExportReport("verbale", "Riunione <12>", null, snapshots: true, format: "html");
         Assert.EndsWith(".html", path);
         Assert.True(groups >= 1 && pictures >= 1);
         string html = File.ReadAllText(path);
@@ -157,10 +157,117 @@ public class MeetingTests
         Assert.Contains("[10]", html);                            // element ids, to find them in the model
         Assert.Contains("Richiesta fori", html);
         Assert.Contains("data:image/jpeg;base64,AQID", html);
+        Assert.Contains("Modello di riferimento: <b>model</b>", html);
         Assert.DoesNotContain("<script", html);
 
-        (_, _, int none) = service.ExportReport("verbale-senza", null, null, snapshots: false);
-        Assert.Equal(0, none);
+        (string pdfPath, _, int none, int views) = service.ExportReport("verbale-senza", null, null, snapshots: false);
+        Assert.Equal((0, 0), (none, views));
+        Assert.EndsWith(".pdf", pdfPath);
+        Assert.Throws<ArgumentException>(() => service.ExportReport("x", format: "docx"));
         Directory.Delete(source.Dir, true);
+    }
+
+    /// <summary>The smallest JPEG this writer accepts: the start marker and a frame of the given size.</summary>
+    static byte[] Jpeg(int width, int height) => new byte[]
+    {
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+        0xFF, 0xC0, 0x00, 0x11, 0x08, (byte)(height >> 8), (byte)height, (byte)(width >> 8), (byte)width, 0x03,
+        1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9,
+    };
+
+    [Fact]
+    public void The_report_is_a_pdf_with_the_model_of_reference_a_picture_of_each_clash_and_the_saved_views()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo beam = Of(1, "OST_StructuralFraming"), pipe = Of(10, "OST_PipeCurves", 110), tray = Of(11, "OST_CableTray", 300);
+        beam.Document = "Strutture.rvt";
+        source.Next = new() { Raw(pipe, beam), Raw(tray, beam), Raw(pipe, tray) };
+        service.RunTest("pipes-beams", 10);
+        service.RequestRuleApproval(service.ProposeRule(Rule(Severity.Critical, If("category", "eq", "OST_PipeCurves")), "assistant").Rule.Id);
+        source.Picture = Jpeg(1200, 800);
+
+        (string path, int groups, int pictures, int views) = service.ExportReport("riunione", "Riunione di coordinamento – è più chiaro", null, snapshots: true, saveViews: true);
+        Assert.EndsWith(".pdf", path);
+        byte[] pdf = File.ReadAllBytes(path);
+        string text = System.Text.Encoding.Latin1.GetString(pdf);
+        Assert.StartsWith("%PDF-1.4", text);
+        Assert.EndsWith("%%EOF\n", text);
+        Assert.Contains("/Subtype /Image /Width 1200 /Height 800", text);
+        Assert.Contains("/Encoding /WinAnsiEncoding", text);
+        Assert.True(pictures >= 2, $"pictures {pictures}");
+        Assert.True(groups >= 1 && views == groups);
+        Assert.All(source.Views.Keys, n => Assert.StartsWith("Clash-MCP - ", n));
+        Assert.All(source.Views.Keys, n => Assert.DoesNotContain("[", n));
+
+        // Each place an object starts is where the table of the file says it does.
+        int xref = int.Parse(text[(text.LastIndexOf("startxref\n") + 10)..].Split('\n')[0]);
+        string[] table = text[xref..].Split('\n');
+        int count = int.Parse(table[1].Split(' ')[1]);
+        for (int i = 1; i < count; i++)
+            Assert.StartsWith($"{i} 0 obj", text[int.Parse(table[2 + i][..10])..]);
+
+        // Saved again, the same views are updated, never doubled.
+        List<(GroupViewResult View, string Test, string Group, int Clashes)> again = service.SaveGroupViews(null, 15);
+        Assert.All(again, v => Assert.Equal("updated", v.View.Outcome));
+        Assert.Equal(groups, source.Views.Count);
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void The_pdf_writer_measures_and_wraps_italian_text()
+    {
+        Assert.Equal((byte)0xE8, PdfWriter.Code('è'));
+        Assert.Equal((byte)0x96, PdfWriter.Code('–'));
+        Assert.Equal((byte)'?', PdfWriter.Code('漢'));
+        Assert.Equal(PdfWriter.Measure("a", 10), PdfWriter.Measure("à", 10));
+        List<string> lines = PdfWriter.Wrap("Tubazione di scarico che attraversa la trave principale al piano primo", 100, 10);
+        Assert.True(lines.Count > 1);
+        Assert.All(lines, l => Assert.True(PdfWriter.Measure(l, 10) <= 100));
+        Assert.Null(PdfWriter.JpegSize(new byte[] { 1, 2, 3 }));
+        Assert.Equal((1200, 800, 3), PdfWriter.JpegSize(Jpeg(1200, 800)));
+    }
+
+    [Fact]
+    public void The_view_is_coloured_by_severity_or_status_and_again_after_each_run()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo beam = Of(1, "OST_StructuralFraming"), pipe = Of(10, "OST_PipeCurves", 110), tray = Of(11, "OST_CableTray", 300);
+        ElementInfo linked = Of(2, "OST_StructuralFraming");
+        linked.Document = "Strutture.rvt";
+        source.Next = new() { Raw(pipe, beam), Raw(tray, beam), Raw(tray, linked) };
+        service.RunTest("pipes-beams", 10);
+        service.RequestRuleApproval(service.ProposeRule(Rule(Severity.Critical, If("category", "eq", "OST_PipeCurves")), "assistant").Rule.Id);
+
+        (ColorResult r, _, _) = service.ColorView("severity", null);
+        Assert.Equal(3, r.Colored);           // the beam, the pipe and the tray
+        Assert.Equal(1, r.Linked);            // the beam of the linked model cannot be coloured
+        Assert.Equal(Palette.Of(Severity.Critical), source.Colored[new ElementRef("", 10)]);
+        Assert.Equal(Palette.Of(Severity.Critical), source.Colored[new ElementRef("", 1)]); // the worst of its clashes
+
+        // After a run the colours are put again: the pipe is no longer in a clash and goes back to normal.
+        source.Next = new() { Raw(tray, beam), Raw(tray, linked) };
+        int calls = source.ColorCalls;
+        service.RunTest("pipes-beams", 10);
+        Assert.Equal(calls + 1, source.ColorCalls);
+        Assert.False(source.Colored.ContainsKey(new ElementRef("", 10)));
+
+        (r, _, _) = service.ColorView("status", null);
+        Assert.Equal(Palette.Of(ClashStatus.Active), source.Colored[new ElementRef("", 11)]);
+        (r, _, _) = service.ColorView("none", null);
+        Assert.Empty(source.Colored);
+        Assert.True(r.Cleared > 0);
+        calls = source.ColorCalls;
+        service.RunTest("pipes-beams", 10);
+        Assert.Equal(calls, source.ColorCalls); // nothing to colour any more
+        Assert.Throws<ArgumentException>(() => service.ColorView("rainbow", null));
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void Names_of_saved_views_have_no_characters_the_modelling_program_refuses()
+    {
+        string name = Palette.ViewName("Tubazioni Tubo [12345] {a}; b: c|d");
+        Assert.Equal("Clash-MCP - Tubazioni Tubo (12345) (a)- b- c-d", name);
+        Assert.True(Palette.ViewName(new string('x', 300)).Length <= 120);
     }
 }

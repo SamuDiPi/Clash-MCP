@@ -363,17 +363,19 @@ public sealed class ClashService
                 Log.Error($"ricerca '{test.Name}' ({test.Kind}, dopo {clock.Elapsed.TotalSeconds:0.0} s, a {run.Done} di {run.Total})", e);
                 throw;
             }
+            RunSummary summary;
             lock (_lock)
             {
-                RunSummary summary = Merge(test, found);
+                summary = Merge(test, found);
                 if (found.Warnings.Count > 0) summary.Warnings = found.Warnings;
                 Save();
                 Log.Write($"ricerca '{test.Name}' ({test.Kind}{(summary.Partial ? ", parziale" : "")}): {clock.Elapsed.TotalSeconds:0.0} s, " +
                           $"{found.Clashes.Count} grezze, {summary.Found} registrate, {summary.New} nuove, {summary.Resolved} risolte, " +
                           $"{summary.Unverified} non verificate, {summary.RelatedSkipped} per costruzione, {summary.BelowTolerance} sotto tolleranza");
                 foreach (string warning in found.Warnings) Log.Write($"ricerca '{test.Name}': avviso, {warning}");
-                return summary;
             }
+            Recolor();
+            return summary;
         });
         _run = run;
         return Wait(run, waitSeconds, progress);
@@ -1523,15 +1525,45 @@ public sealed class ClashService
 
     // ---- report for the meeting ----------------------------------------
 
-    /// <summary>A picture moves the view of the model once for each group: more than this is not taken.</summary>
-    public const int MaxReportPictures = 12;
+    /// <summary>Each picture moves the view of the model once: more than these are not taken.</summary>
+    public const int MaxReportPictures = 24, MaxClashPictures = 16;
 
     /// <summary>
-    /// Writes the report for a coordination meeting as one HTML page: the numbers, what changed, what
-    /// has to be decided, the main groups with their pictures, the openings and the buried networks.
+    /// The main groups of the open clashes, the same for the report and for the saved views: the ones that
+    /// are not negligible, the worst first and then the largest.
     /// </summary>
-    public (string Path, int Groups, int Pictures) ExportReport(string fileName, string? title = null, DateTime? since = null, bool snapshots = false)
+    List<(string Test, string Group, List<Clash> Clashes)> MainGroups(string? test, int max) =>
+        _data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active && c.Severity != Severity.Negligible && (test is null || c.Test == test))
+             .GroupBy(c => (c.Test, c.Group))
+             .OrderByDescending(g => g.Max(c => c.Severity)).ThenByDescending(g => g.Count()).ThenBy(g => g.Key.Group, StringComparer.Ordinal)
+             .Take(max).Select(g => (g.Key.Test, g.Key.Group, g.ToList())).ToList();
+
+    static string GroupLabel(string group, List<Clash> clashes)
     {
+        Clash first = clashes[0];
+        return (GroupId(first.A) == group ? first.A : first.B).Label();
+    }
+
+    /// <summary>The name of the saved view of each group; when two groups of different tests share an element, the test tells them apart.</summary>
+    static List<string> ViewNames(List<(string Test, string Group, List<Clash> Clashes)> groups)
+    {
+        List<string> names = groups.Select(g => Palette.ViewName(GroupLabel(g.Group, g.Clashes))).ToList();
+        for (int i = 0; i < names.Count; i++)
+            if (names.Count(n => string.Equals(n, names[i], StringComparison.OrdinalIgnoreCase)) > 1)
+                names[i] = Palette.ViewName(GroupLabel(groups[i].Group, groups[i].Clashes) + " - " + groups[i].Test);
+        return names;
+    }
+
+    /// <summary>
+    /// Writes the report for a coordination meeting, as PDF or as one HTML page: the model of reference,
+    /// the numbers, what changed, what has to be decided with a short picture of each clash, the main
+    /// groups with their pictures and their saved views, the openings and the buried networks.
+    /// </summary>
+    public (string Path, int Groups, int Pictures, int Views) ExportReport(string fileName, string? title = null, DateTime? since = null, bool snapshots = false,
+                                                                          string format = "pdf", bool saveViews = false)
+    {
+        format = (format ?? "pdf").Trim().ToLowerInvariant();
+        if (format is not ("pdf" or "html")) throw new ArgumentException("The format is pdf or html.");
         ChangeReport? changes;
         try { changes = ChangesSince(since, null); }
         catch (Exception e) when (e is InvalidOperationException or ArgumentException or KeyNotFoundException) { changes = null; }
@@ -1541,9 +1573,11 @@ public sealed class ClashService
         string path;
         ReportData data;
         var shots = new List<(ReportGroup Group, List<ElementRef> Elements)>();
+        var clashShots = new List<(Clash Clash, List<ElementRef> Elements)>();
+        var views = new List<(ReportGroup Group, GroupView View)>();
         lock (_lock)
         {
-            path = ExportPath(fileName, ".html");
+            path = ExportPath(fileName, "." + format);
             List<Clash> open = _data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active).ToList();
             data = new ReportData
             {
@@ -1561,24 +1595,52 @@ public sealed class ClashService
             List<Clash> heavy = open.Where(c => c.Severity >= Severity.Major).OrderByDescending(c => c.Severity).ThenBy(c => c.FirstSeen).ToList();
             data.ToDecideTotal = heavy.Count;
             data.ToDecide = heavy.Take(40).ToList();
+            if (snapshots)
+                clashShots.AddRange(data.ToDecide.Take(MaxClashPictures).Select(k => (k, Elements(new[] { k }))));
+            data.Links = open.SelectMany(k => new[] { k.A.Document, k.B.Document }).Where(m => m.Length > 0)
+                             .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(m => m, StringComparer.OrdinalIgnoreCase).ToList();
             data.Waiting.AddRange(_data.Rules.Where(r => r.State == RuleState.Proposed).Select(r => $"Regola «{r.Name}»: {r.Reason}"));
             data.Waiting.AddRange(_data.Exclusions.Where(x => x.State == RuleState.Proposed).Select(x => $"Esclusione di geometria {x.Id}: {x.Reason}"));
-            foreach (var g in open.Where(c => c.Severity != Severity.Negligible).GroupBy(c => (c.Test, c.Group))
-                                  .OrderByDescending(g => g.Max(c => c.Severity)).ThenByDescending(g => g.Count()).Take(15))
+            List<(string Test, string Group, List<Clash> Clashes)> main = MainGroups(null, 15);
+            List<string> names = ViewNames(main);
+            for (int i = 0; i < main.Count; i++)
             {
-                Clash first = g.First();
+                (string test, string key, List<Clash> g) = main[i];
                 var group = new ReportGroup
                 {
-                    Key = g.Key.Group, Test = g.Key.Test, Count = g.Count(), Worst = g.Max(c => c.Severity),
-                    Label = (GroupId(first.A) == g.Key.Group ? first.A : first.B).Label(),
-                    Level = first.Level(), Assignee = g.Select(c => c.Assignee).FirstOrDefault(a => !string.IsNullOrWhiteSpace(a)),
+                    Key = key, Test = test, Count = g.Count, Worst = g.Max(c => c.Severity),
+                    Label = GroupLabel(key, g),
+                    Level = g[0].Level(), Assignee = g.Select(c => c.Assignee).FirstOrDefault(a => !string.IsNullOrWhiteSpace(a)),
+                    Models = g.SelectMany(c => new[] { c.A, c.B }).Select(e => ReportWriter.ModelOf(e, model))
+                              .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(m => m == model ? 0 : 1).ThenBy(m => m, StringComparer.OrdinalIgnoreCase).ToList(),
                 };
                 data.Groups.Add(group);
-                if (snapshots && shots.Count < MaxReportPictures) shots.Add((group, Elements(g)));
+                if (snapshots && clashShots.Count + shots.Count < MaxReportPictures) shots.Add((group, Elements(g)));
+                if (saveViews) views.Add((group, new GroupView { Name = names[i], Elements = Elements(g) }));
             }
         }
-        // Pictures are taken outside the lock: each one waits for the modelling program.
+        // Views and pictures are made outside the lock: each one waits for the modelling program.
+        int saved = 0;
+        if (views.Count > 0)
+        {
+            List<GroupViewResult> made = _source.SaveViews(views.Select(v => v.View).ToList());
+            foreach ((ReportGroup group, GroupView view) in views)
+                if (made.FirstOrDefault(m => m.Name == view.Name) is { Outcome: "created" or "updated" })
+                {
+                    group.View = view.Name;
+                    saved++;
+                }
+        }
         int pictures = 0;
+        foreach ((Clash clash, List<ElementRef> elements) in clashShots)
+        {
+            ViewImage? picture;
+            try { picture = _source.Show(elements, true, ImageKind.Jpeg); }
+            catch (InvalidOperationException) { picture = null; }
+            if (picture is null) continue;
+            data.Pictures[clash.Key] = picture.Data;
+            pictures++;
+        }
         foreach ((ReportGroup group, List<ElementRef> elements) in shots)
         {
             ViewImage? picture;
@@ -1588,8 +1650,110 @@ public sealed class ClashService
             group.Picture = picture.Data;
             pictures++;
         }
-        File.WriteAllText(path, ReportWriter.Html(data), new global::System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
-        return (path, data.Groups.Count, pictures);
+        if (format == "pdf") File.WriteAllBytes(path, ReportPdf.Write(data));
+        else File.WriteAllText(path, ReportWriter.Html(data), new global::System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        return (path, data.Groups.Count, pictures, saved);
+    }
+
+    // ---- colours and saved views ----------------------------------------
+
+    /// <summary>
+    /// Colours the elements of the open clashes in the 3D view of the register, by the worst severity or
+    /// by the status of their clashes, and remembers it so that each run colours the view again.
+    /// "none" takes the colours away. Accepted clashes count only when colouring by status.
+    /// </summary>
+    public (ColorResult Result, string By, string? Test) ColorView(string by, string? test)
+    {
+        by = (by ?? "").Trim().ToLowerInvariant();
+        if (by is not ("severity" or "status" or "none")) throw new ArgumentException("Colour by severity, by status, or none to take the colours away.");
+        Sync();
+        List<ElementColor> colors;
+        List<ElementRef> previous;
+        lock (_lock)
+        {
+            if (test is not null) test = (Find(test) ?? throw new KeyNotFoundException($"No test named '{test}'.")).Name;
+            previous = _data.Colors?.Elements.ToList() ?? new();
+            colors = by == "none" ? new() : Colors(by, test);
+        }
+        ColorResult result = _source.ColorView(colors, previous);
+        lock (_lock)
+        {
+            _data.Colors = by == "none" ? null : new ViewColoring { By = by, Test = test, Elements = colors.Select(c => c.Element).ToList(), At = Clock() };
+            Save();
+        }
+        Log.Write($"colori della vista: per {by}{(test is null ? "" : " del test '" + test + "'")}, {result.Colored} colorati, {result.Linked} collegati, {result.Cleared} rimessi");
+        return (result, by, test);
+    }
+
+    /// <summary>The colour of each element of the open clashes, by the worst of its clashes.</summary>
+    List<ElementColor> Colors(string by, string? test)
+    {
+        var worst = new Dictionary<ElementRef, (int Rank, (byte R, byte G, byte B) Color)>();
+        foreach (Clash c in _data.Clashes.Where(c => (test is null || c.Test == test) &&
+                     (c.Status is ClashStatus.New or ClashStatus.Active || (by == "status" && c.Status == ClashStatus.Approved))))
+        {
+            // By status the clash that needs the most attention wins: new, then active, then accepted.
+            (int rank, (byte, byte, byte) color) = by == "severity"
+                ? ((int)c.Severity, Palette.Of(c.Severity))
+                : (c.Status switch { ClashStatus.New => 3, ClashStatus.Active => 2, _ => 1 }, Palette.Of(c.Status));
+            foreach (ElementInfo e in new[] { c.A, c.B })
+            {
+                var r = new ElementRef(e.Document, e.Id);
+                if (!worst.TryGetValue(r, out var had) || had.Rank < rank) worst[r] = (rank, color);
+            }
+        }
+        return worst.Select(p => new ElementColor(p.Key, p.Value.Color.R, p.Value.Color.G, p.Value.Color.B)).ToList();
+    }
+
+    /// <summary>After a run, colours the view again with what was asked last. A failure only goes in the diary.</summary>
+    void Recolor()
+    {
+        List<ElementColor> colors;
+        List<ElementRef> previous;
+        lock (_lock)
+        {
+            if (_data.Colors is not ViewColoring kept) return;
+            previous = kept.Elements.ToList();
+            colors = Colors(kept.By, kept.Test);
+        }
+        try
+        {
+            ColorResult result = _source.ColorView(colors, previous);
+            lock (_lock)
+            {
+                if (_data.Colors is null) return;
+                _data.Colors.Elements = colors.Select(c => c.Element).ToList();
+                _data.Colors.At = Clock();
+                Save();
+            }
+            Log.Write($"colori della vista rinnovati dopo il lancio: {result.Colored} colorati, {result.Cleared} rimessi");
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException)
+        {
+            Log.Error("colori della vista dopo il lancio", e);
+        }
+    }
+
+    /// <summary>
+    /// Saves a 3D view in the model for each main group, named as in the report, cut around its elements.
+    /// A view with the same name is updated; views are never deleted.
+    /// </summary>
+    public List<(GroupViewResult View, string Test, string Group, int Clashes)> SaveGroupViews(string? test, int max)
+    {
+        if (max < 1 || max > 50) throw new ArgumentException("Between 1 and 50 views.");
+        Sync();
+        List<(string Test, string Group, List<Clash> Clashes)> main;
+        List<string> names;
+        lock (_lock)
+        {
+            if (test is not null) test = (Find(test) ?? throw new KeyNotFoundException($"No test named '{test}'.")).Name;
+            main = MainGroups(test, max);
+            names = ViewNames(main);
+        }
+        if (main.Count == 0) throw new InvalidOperationException("There are no open clashes that are not negligible: no view to save.");
+        List<GroupViewResult> made = _source.SaveViews(main.Select((g, i) => new GroupView { Name = names[i], Elements = Elements(g.Clashes) }).ToList());
+        Log.Write($"viste dei gruppi: {made.Count(m => m.Outcome == "created")} nuove, {made.Count(m => m.Outcome == "updated")} aggiornate");
+        return main.Select((g, i) => (made.FirstOrDefault(m => m.Name == names[i]) ?? new GroupViewResult { Name = names[i], Outcome = "missing" }, g.Test, g.Group, g.Clashes.Count)).ToList();
     }
 
     // ---- non-physical geometry -----------------------------------------
