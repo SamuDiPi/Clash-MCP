@@ -161,13 +161,18 @@ public sealed class RevitModelSource : IModelSource
             SizeMm = SizeMm(e),
             WidthMm = SideMm(e, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM),
             HeightMm = SideMm(e, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM),
-            FireRating = Text(e, BuiltInParameter.FIRE_RATING) ?? (type is null ? null : Text(type, BuiltInParameter.FIRE_RATING)),
+            FireRating = FireRatingOf(doc, e, type),
             IfcGuid = IfcGuidOf(doc, e),
         };
         AddParameters(info.Params, e, allParameters);
         if (type is not null) AddParameters(info.Params, type, allParameters);
         return info;
     }
+
+    /// <summary>The fire rating: from the parameter the studio named, else the standard one, on the element or its type.</summary>
+    static string? FireRatingOf(Document doc, Element e, Element? type) =>
+        (StudioNames.Current.FireRating is string name ? ParamText(doc, e, name) : null)
+        ?? Text(e, BuiltInParameter.FIRE_RATING) ?? (type is null ? null : Text(type, BuiltInParameter.FIRE_RATING));
 
     /// <summary>The workset of the element, or null when its model is not workshared.</summary>
     static string? WorksetName(Document doc, Element e)
@@ -716,9 +721,11 @@ public sealed class RevitModelSource : IModelSource
         return curve.Distance(point) <= reach;
     }
 
-    public MoveSet Together(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow, int limit) => _bridge.Run(app =>
+    public MoveSet Together(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow, int limit) =>
+        _bridge.Run(app => Gather(ActiveDoc(app), elements, dxMm, dyMm, dzMm, follow, limit));
+
+    internal static MoveSet Gather(Document doc, IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, string follow, int limit)
     {
-        Document doc = ActiveDoc(app);
         var set = new MoveSet();
         var all = new Dictionary<long, Element>();
         var queue = new Queue<Element>();
@@ -768,7 +775,7 @@ public sealed class RevitModelSource : IModelSource
             (along ? set.Stretched : set.Strained).Add(id);
         }
         return set;
-    });
+    }
 
     public EditStatus EditState(IReadOnlyList<ElementRef> elements) => _bridge.Run(app =>
     {
@@ -842,7 +849,7 @@ public sealed class RevitModelSource : IModelSource
     // ---- going over an obstacle ------------------------------------------
 
     /// <summary>The points of a jump: the piece runs P0-P1 and becomes P0-A, A-B, B-C, C-D, D-P1.</summary>
-    sealed class Jump
+    internal sealed class Jump
     {
         /// <summary>The piece that stays before the jump: the new pieces are copies of it.</summary>
         public MEPCurve Piece = null!;
@@ -939,7 +946,7 @@ public sealed class RevitModelSource : IModelSource
 
     const double JoinedWithin = 0.005; // feet: two connectors closer than this are at the same point
 
-    static IEnumerable<Connector> EndConnectors(Element e)
+    internal static IEnumerable<Connector> EndConnectors(Element e)
     {
         ConnectorSet? set = ConnectorsOf(e);
         if (set is null) yield break;
@@ -1020,7 +1027,41 @@ public sealed class RevitModelSource : IModelSource
         }
     }
 
-    static Jump JumpOf(Document doc, BypassRequest r)
+    /// <summary>Half the width and half the height of a straight piece, in feet; the radius twice for a round one.</summary>
+    static (double Width, double Height) HalfSides(Element e)
+    {
+        double? round = Length(e, BuiltInParameter.RBS_PIPE_OUTER_DIAMETER) ?? Length(e, BuiltInParameter.RBS_CONDUIT_OUTER_DIAM_PARAM)
+                     ?? Length(e, BuiltInParameter.RBS_PIPE_DIAMETER_PARAM) ?? Length(e, BuiltInParameter.RBS_CONDUIT_DIAMETER_PARAM)
+                     ?? Length(e, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM);
+        double width = round ?? Length(e, BuiltInParameter.RBS_CURVE_WIDTH_PARAM) ?? Length(e, BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM) ?? 0;
+        double height = round ?? Length(e, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM) ?? Length(e, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM) ?? 0;
+        return (width / 2, height / 2);
+    }
+
+    /// <summary>
+    /// The offset that gets the piece past the obstacles on one side: from the axis to the farthest face
+    /// of the obstacles on that side, plus half the piece and the distance to keep, to the next 10 mm.
+    /// </summary>
+    static XYZ Toward(MEPCurve piece, XYZ p0, XYZ along, string direction, List<XYZ> corners, double clearanceMm)
+    {
+        if (Math.Abs(along.Z) > 0.9) throw new ArgumentException("A vertical piece has no over, under, left or right: give the offset with dxMm and dyMm.");
+        XYZ left = XYZ.BasisZ.CrossProduct(along).Normalize();
+        XYZ d = direction switch
+        {
+            "over" => XYZ.BasisZ,
+            "under" => XYZ.BasisZ.Multiply(-1),
+            "left" => left,
+            "right" => left.Multiply(-1),
+            _ => throw new ArgumentException("direction must be over, under, left or right."),
+        };
+        d = d.Subtract(along.Multiply(d.DotProduct(along))).Normalize(); // across a sloped piece too
+        double reach = corners.Max(c => c.Subtract(p0).DotProduct(d));
+        (double halfWidth, double halfHeight) = HalfSides(piece);
+        double offset = Math.Max(reach, 0) + (direction is "over" or "under" ? halfHeight : halfWidth) + clearanceMm / FeetToMm;
+        return d.Multiply(Math.Ceiling(offset * FeetToMm / 10) * 10 / FeetToMm);
+    }
+
+    internal static Jump JumpOf(Document doc, BypassRequest r)
     {
         Element e = HostElement(doc, new ElementRef("", r.Id));
         string kind = e is Autodesk.Revit.DB.Electrical.CableTray ? "cableTray"
@@ -1031,28 +1072,35 @@ public sealed class RevitModelSource : IModelSource
         var piece = (MEPCurve)e;
         if (Ends(piece) is not (XYZ p0, XYZ p1)) throw new ArgumentException("This piece has no straight line.");
 
-        ModelPart? part = Parts(doc, true).FirstOrDefault(p => string.Equals(p.Name, r.Obstacle.Document, StringComparison.OrdinalIgnoreCase));
-        Element? obstacle = part?.Doc.GetElement(new ElementId(r.Obstacle.Id));
-        Box box = obstacle is null ? Box.Empty : Box.Of(obstacle.get_BoundingBox(null), part!.IsHost ? null : part.ToHost);
-        if (box.IsEmpty) throw new KeyNotFoundException($"The obstacle {r.Obstacle.Id} is not in the model, or has no shape.");
+        List<ModelPart> parts = Parts(doc, true);
+        var corners = new List<XYZ>();
+        foreach (ElementRef o in r.MoreObstacles.Prepend(r.Obstacle))
+        {
+            ModelPart? part = parts.FirstOrDefault(p => string.Equals(p.Name, o.Document, StringComparison.OrdinalIgnoreCase));
+            Element? obstacle = part?.Doc.GetElement(new ElementId(o.Id));
+            Box box = obstacle is null ? Box.Empty : Box.Of(obstacle.get_BoundingBox(null), part!.IsHost ? null : part.ToHost);
+            if (box.IsEmpty) throw new KeyNotFoundException($"The obstacle {o.Id} is not in the model, or has no shape.");
+            foreach (double x in new[] { box.MinX, box.MaxX })
+                foreach (double y in new[] { box.MinY, box.MaxY })
+                    foreach (double z in new[] { box.MinZ, box.MaxZ })
+                        corners.Add(new XYZ(x, y, z));
+        }
 
         double length = p0.DistanceTo(p1);
         XYZ along = p1.Subtract(p0).Normalize();
-        XYZ asked = FeetVector(r.DxMm, r.DyMm, r.DzMm);
+        XYZ asked = r.Direction is string direction ? Toward(piece, p0, along, direction, corners, r.ClearanceMm ?? 0) : FeetVector(r.DxMm, r.DyMm, r.DzMm);
         XYZ aside = asked.Subtract(along.Multiply(asked.DotProduct(along))); // only what is across the piece
         double rise = aside.GetLength();
         if (rise < 10 / FeetToMm) throw new ArgumentException("The offset must be across the piece, not along it.");
 
         double from = double.MaxValue, to = double.MinValue;
-        foreach (double x in new[] { box.MinX, box.MaxX })
-            foreach (double y in new[] { box.MinY, box.MaxY })
-                foreach (double z in new[] { box.MinZ, box.MaxZ })
-                {
-                    double t = new XYZ(x, y, z).Subtract(p0).DotProduct(along);
-                    from = Math.Min(from, t);
-                    to = Math.Max(to, t);
-                }
-        if (to < 0 || from > length) throw new ArgumentException("The obstacle is not beside this piece: it lies beyond one of its ends. Give the straight piece that passes by the obstacle.");
+        foreach (XYZ corner in corners)
+        {
+            double t = corner.Subtract(p0).DotProduct(along);
+            from = Math.Min(from, t);
+            to = Math.Max(to, t);
+        }
+        if (to < 0 || from > length) throw new ArgumentException("The obstacles are not beside this piece: they lie beyond one of its ends. Give the straight piece that passes by them.");
 
         // The fittings take part of each straight piece: the offset and the raised part must leave a
         // straight piece between them, or the modelling program drops the ramps and the run falls apart.
@@ -1117,7 +1165,7 @@ public sealed class RevitModelSource : IModelSource
         };
         jump.Plan = new BypassPlan
         {
-            Kind = kind,
+            Kind = kind, Direction = r.Direction,
             LengthMm = Math.Round((hi - lo) * FeetToMm), RiseMm = Math.Round(rise * FeetToMm),
             RequestedRiseMm = requested is double was ? Math.Round(was * FeetToMm) : null, MinRiseMm = Math.Round(minRise * FeetToMm),
             FittingMm = Math.Round(new[] { bends.A, bends.B, bends.C, bends.D }.Max() * FeetToMm), MarginMm = Math.Round(margin * FeetToMm),
@@ -1214,9 +1262,10 @@ public sealed class RevitModelSource : IModelSource
         return jump.Plan;
     });
 
-    public BypassResult Bypass(BypassRequest request) => _bridge.Run(app =>
+    public BypassResult Bypass(BypassRequest request) => _bridge.Run(app => BuildBypass(ActiveDoc(app), request));
+
+    internal static BypassResult BuildBypass(Document doc, BypassRequest request)
     {
-        Document doc = ActiveDoc(app);
         Jump jump = JumpOf(doc, request);
         MEPCurve piece = jump.Piece;
         Borrow(doc, jump.Plan.Touched.Select(id => new ElementId(id)).ToList(), "uno scavallo");
@@ -1270,8 +1319,8 @@ public sealed class RevitModelSource : IModelSource
             result.Copied = copied.Distinct().ToList();
             var onPiece = new HashSet<string>();
             foreach (Parameter p in piece.Parameters)
-                if (p.Definition?.Name is string name && KeptParameters.Find(kind, name) is string kept) onPiece.Add(kept);
-            result.Absent = KeptParameters.Names(kind).Where(n => n != "Workset" && !onPiece.Contains(n)).ToList();
+                if (p.Definition?.Name is string name && KeptParameters.Find(kind, name, StudioNames.Current) is string kept) onPiece.Add(kept);
+            result.Absent = KeptParameters.Names(kind, StudioNames.Current).Where(n => n != "Workset" && !onPiece.Contains(n)).ToList();
 
             // What was on the raised part goes with it. Something fixed on a face may not let itself be moved.
             foreach (ElementId id in jump.Carried)
@@ -1304,7 +1353,7 @@ public sealed class RevitModelSource : IModelSource
         result.Fittings = fittings.Select(f => f.Id.Value).ToList();
         Log.Write($"scavallo: {result.Segments.Count} tratti e {result.Fittings.Count} raccordi nuovi, {result.Copied.Count} parametri mantenuti, {result.NotCopied.Count} non scritti");
         return result;
-    });
+    }
 
     /// <summary>Gives a new element the workset and the parameters to keep of the piece it is joined to.</summary>
     static void Keep(Document doc, Element source, Element made, string kind, List<string> copied, List<string> notCopied)
@@ -1321,7 +1370,7 @@ public sealed class RevitModelSource : IModelSource
         }
         foreach (Parameter p in source.Parameters)
         {
-            if (p.Definition?.Name is not string name || KeptParameters.Find(kind, name) is null) continue;
+            if (p.Definition?.Name is not string name || KeptParameters.Find(kind, name, StudioNames.Current) is null) continue;
             Parameter? q = made.LookupParameter(name);
             if (q is null || q.IsReadOnly || q.StorageType != p.StorageType)
             {
@@ -1371,6 +1420,17 @@ public sealed class RevitModelSource : IModelSource
     /// <summary>The elements of a change: the ids, or all those of the type of one element, on a level if given.</summary>
     static List<Element> ToReplace(Document doc, ReplaceRequest r, int limit)
     {
+        List<Element> elements = Choose(doc, r.Ids, r.SameTypeAs, r.Level, limit);
+        long? category = elements[0].Category?.Id.Value;
+        if (elements.Any(e => e.Category?.Id.Value != category))
+            throw new ArgumentException("The elements are of different categories: a type belongs to one category, change them separately.");
+        return elements;
+    }
+
+    /// <summary>The elements named by ids, or all those of the type of one element, on a level if given.</summary>
+    static List<Element> Choose(Document doc, List<long> ids, long? sameTypeAs, string? level, int limit)
+    {
+        var r = new { Ids = ids, SameTypeAs = sameTypeAs, Level = level };
         List<Element> elements;
         if (r.SameTypeAs is long one)
         {
@@ -1385,9 +1445,6 @@ public sealed class RevitModelSource : IModelSource
         }
         else elements = HostElements(doc, r.Ids.Select(id => new ElementRef("", id)).ToList());
         if (elements.Count > limit) throw new ArgumentException($"{elements.Count} elements: more than {limit}. Change them in smaller groups, for example one level at a time.");
-        long? category = elements[0].Category?.Id.Value;
-        if (elements.Any(e => e.Category?.Id.Value != category))
-            throw new ArgumentException("The elements are of different categories: a type belongs to one category, change them separately.");
         if (doc.IsReadOnly) throw new InvalidOperationException("The model is read-only.");
         return elements;
     }
@@ -1488,26 +1545,39 @@ public sealed class RevitModelSource : IModelSource
     }
 
     /// <summary>
-    /// Changes the type and the size of the elements, then writes back what the change emptied. Used by
-    /// the trial, inside a change that is undone, and by the real change.
+    /// Changes the type and the size of the elements, then writes back what the change emptied. With a
+    /// family of another category each element is placed again. Used by the trial, inside a change that
+    /// is undone, by the real change and by the self-test.
     /// </summary>
-    static void ChangeAll(Document doc, List<Element> elements, ReplaceRequest r, ReplaceResult result)
+    internal static void ChangeAll(Document doc, List<Element> elements, ReplaceRequest r, ReplaceResult result)
     {
         var before = new Dictionary<long, (List<Kept> Values, HashSet<long> Joined)>();
         foreach (Element e in elements) before[e.Id.Value] = (KeepValues(e), JoinedOwners(e));
         ElementId? type = r.TypeId is long t ? new ElementId(t) : null;
+        Element? target = type is null ? null : doc.GetElement(type);
+        bool newFamily = target is FamilySymbol other && elements.Count > 0 && other.Category?.Id.Value != elements[0].Category?.Id.Value;
+        var after = new List<(long Old, Element Now)>(); // where the values are written back
         foreach (Element e in elements)
         {
+            long old = e.Id.Value;
             try
             {
+                if (newFamily)
+                {
+                    Element made = PlaceInstead(doc, (FamilyInstance)e, (FamilySymbol)target!, result);
+                    result.NewIds.Add($"{old} → {made.Id.Value}");
+                    result.Changed.Add(old);
+                    after.Add((old, made));
+                    continue;
+                }
                 if (type is not null && e.GetTypeId().Value != type.Value)
                 {
-                    if (!e.IsValidType(type)) { result.Failed.Add($"{e.Id.Value}: the new type is not valid for this element"); continue; }
+                    if (!e.IsValidType(type)) { result.Failed.Add($"{old}: the new type is not valid for this element"); continue; }
                     e.ChangeTypeId(type);
                 }
                 if (r.ChangesSize)
                 {
-                    if (e is not MEPCurve piece) { result.Failed.Add($"{e.Id.Value}: only straight pieces change size"); continue; }
+                    if (e is not MEPCurve piece) { result.Failed.Add($"{old}: only straight pieces change size"); continue; }
                     foreach ((BuiltInParameter bip, double mm) in SizeOf(piece, r))
                     {
                         Parameter? p = piece.get_Parameter(bip);
@@ -1515,17 +1585,18 @@ public sealed class RevitModelSource : IModelSource
                         p.Set(mm / FeetToMm);
                     }
                 }
-                result.Changed.Add(e.Id.Value);
+                result.Changed.Add(old);
+                after.Add((old, e));
             }
             catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
             {
-                result.Failed.Add($"{e.Id.Value}: {ex.Message}");
+                result.Failed.Add($"{old}: {ex.Message}");
             }
         }
         doc.Regenerate();
-        foreach (Element e in elements.Where(x => result.Changed.Contains(x.Id.Value)))
+        foreach ((long old, Element e) in after)
         {
-            (List<Kept> values, HashSet<long> joined) = before[e.Id.Value];
+            (List<Kept> values, HashSet<long> joined) = before[old];
             foreach (Kept k in values)
             {
                 Parameter? p = e.LookupParameter(k.Name);
@@ -1535,9 +1606,158 @@ public sealed class RevitModelSource : IModelSource
                 try { k.WriteTo(p); result.Restored.Add($"{k.Name} → {e.Id.Value}"); }
                 catch (Autodesk.Revit.Exceptions.ApplicationException) { result.Lost.Add($"{k.Name} → {e.Id.Value}"); }
             }
-            if (joined.Count > 0 && !joined.IsSubsetOf(JoinedOwners(e))) result.Disconnected.Add(e.Id.Value);
+            if (!newFamily && joined.Count > 0 && !joined.IsSubsetOf(JoinedOwners(e))) result.Disconnected.Add(e.Id.Value);
         }
     }
+
+    /// <summary>
+    /// Places an element of the new family where the old one is, with the same turn, joins it to what
+    /// the old one was joined to where it has a connector at the same point, and deletes the old one.
+    /// </summary>
+    static Element PlaceInstead(Document doc, FamilyInstance old, FamilySymbol symbol, ReplaceResult result)
+    {
+        if (!symbol.IsActive) { symbol.Activate(); doc.Regenerate(); }
+        var spot = (LocationPoint)old.Location;
+        XYZ point = spot.Point;
+        double rotation = spot.Rotation;
+        Level? level = doc.GetElement(old.LevelId) as Level;
+
+        var joints = new List<(Connector Mine, List<Connector> Others)>();
+        if (ConnectorsOf(old) is ConnectorSet set)
+            foreach (Connector c in set)
+            {
+                if (!c.IsConnected) continue;
+                var others = new List<Connector>();
+                foreach (Connector o in c.AllRefs)
+                    if (o.Owner is Element owner && owner.Id.Value != old.Id.Value && o.ConnectorType == ConnectorType.End) others.Add(o);
+                if (others.Count > 0) joints.Add((c, others));
+            }
+
+        FamilyInstance made = level is null
+            ? doc.Create.NewFamilyInstance(point, symbol, Autodesk.Revit.DB.Structure.StructuralType.NonStructural)
+            : doc.Create.NewFamilyInstance(point, symbol, level, Autodesk.Revit.DB.Structure.StructuralType.NonStructural);
+        doc.Regenerate();
+        if (made.Location is LocationPoint placed)
+        {
+            if (placed.Point.DistanceTo(point) > 1e-6) ElementTransformUtils.MoveElement(doc, made.Id, point.Subtract(placed.Point));
+            double turn = rotation - placed.Rotation;
+            if (Math.Abs(turn) > 1e-9) ElementTransformUtils.RotateElement(doc, made.Id, Line.CreateBound(point, point.Add(XYZ.BasisZ)), turn);
+            doc.Regenerate();
+        }
+
+        foreach ((Connector mine, List<Connector> others) in joints)
+        {
+            Connector? fresh = null;
+            if (ConnectorsOf(made) is ConnectorSet madeSet)
+                foreach (Connector c in madeSet)
+                    if (c.Origin.DistanceTo(mine.Origin) < 5 / FeetToMm) { fresh = c; break; }
+            foreach (Connector o in others)
+            {
+                try
+                {
+                    if (fresh is null) throw new InvalidOperationException("no connector at that point");
+                    mine.DisconnectFrom(o);
+                    fresh.ConnectTo(o);
+                }
+                catch (Exception e) when (e is InvalidOperationException or Autodesk.Revit.Exceptions.ApplicationException)
+                {
+                    if (!result.Reconnect.Contains(o.Owner.Id.Value)) result.Reconnect.Add(o.Owner.Id.Value);
+                }
+            }
+        }
+        doc.Delete(old.Id);
+        return made;
+    }
+
+    // ---- writing a parameter on many elements ------------------------------
+
+    static string? Shown(Parameter p) => p.StorageType == StorageType.String ? p.AsString() : p.AsValueString();
+
+    static bool? YesNo(string text) => text.Trim().ToLowerInvariant() switch
+    {
+        "sì" or "si" or "yes" or "vero" or "true" or "1" => true,
+        "no" or "falso" or "false" or "0" => false,
+        _ => null,
+    };
+
+    static bool Writable(Parameter p) => !p.IsReadOnly && p.StorageType is StorageType.String or StorageType.Integer or StorageType.Double;
+
+    static bool Same(Parameter p, string text) => p.StorageType switch
+    {
+        StorageType.String => (p.AsString() ?? "") == text,
+        StorageType.Integer when IsYesNo(p) => YesNo(text) is bool b && (p.AsInteger() != 0) == b,
+        _ => string.Equals((Shown(p) ?? "").Trim(), text.Trim(), StringComparison.OrdinalIgnoreCase),
+    };
+
+    /// <summary>Writes a value given as text, as the program shows it. False when the text does not fit the parameter.</summary>
+    internal static bool WriteText(Parameter p, string text) => p.StorageType switch
+    {
+        StorageType.String => p.Set(text),
+        StorageType.Integer when IsYesNo(p) => YesNo(text) is bool b && p.Set(b ? 1 : 0),
+        StorageType.Integer => int.TryParse(text.Trim(), out int n) ? p.Set(n) : p.SetValueString(text),
+        StorageType.Double => p.SetValueString(text),
+        _ => false,
+    };
+
+    public ParameterPlan TrySetParameter(SetParameterRequest r, int limit) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        var plan = new ParameterPlan();
+        foreach (Element e in Choose(doc, r.Ids, r.SameTypeAs, r.Level, limit))
+        {
+            Parameter? p = e.LookupParameter(r.Name);
+            if (p is null)
+            {
+                if (doc.GetElement(e.GetTypeId())?.LookupParameter(r.Name) is not null) plan.OnType.Add(e.Id.Value);
+                else plan.Missing.Add(e.Id.Value);
+                continue;
+            }
+            if (!Writable(p)) { plan.ReadOnly.Add(e.Id.Value); continue; }
+            plan.Kind = IsYesNo(p) ? "yes/no" : p.StorageType.ToString();
+            if (IsYesNo(p) && YesNo(r.Value) is null) throw new ArgumentException($"'{r.Value}' is not a yes/no value: give sì or no.");
+            if (Same(p, r.Value)) { plan.Already.Add(e.Id.Value); continue; }
+            plan.ToChange.Add(e.Id.Value);
+            if (plan.Before.Count < 8) plan.Before.Add($"{e.Id.Value}: {Shown(p) ?? "(vuoto)"}");
+        }
+        if (plan.Kind == "Double") plan.Warnings.Add("A number without its unit is read in the units of the project: write it, e.g. 300 mm.");
+        if (plan.OnType.Count > 0) plan.Warnings.Add($"On {plan.OnType.Count} elements the parameter belongs to the type: it is not changed, since it would change every element of that type.");
+        return plan;
+    });
+
+    public ParameterResult SetParameter(SetParameterRequest r, int limit) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        List<Element> targets = Choose(doc, r.Ids, r.SameTypeAs, r.Level, limit)
+            .Where(e => e.LookupParameter(r.Name) is Parameter p && Writable(p) && !Same(p, r.Value)).ToList();
+        if (targets.Count == 0) throw new InvalidOperationException("No element would change.");
+        Borrow(doc, targets.Select(e => e.Id).ToList(), "un cambio di parametro");
+
+        var result = new ParameterResult();
+        using var transaction = new Transaction(doc, "Clash-MCP: cambio di parametro");
+        transaction.Start();
+        foreach (Element e in targets)
+        {
+            try
+            {
+                Parameter p = e.LookupParameter(r.Name);
+                if (WriteText(p, r.Value)) result.Changed.Add(e.Id.Value);
+                else result.Failed.Add($"{e.Id.Value}: the value does not fit this parameter");
+            }
+            catch (Autodesk.Revit.Exceptions.ApplicationException ex)
+            {
+                result.Failed.Add($"{e.Id.Value}: {ex.Message}");
+            }
+        }
+        if (result.Changed.Count == 0)
+        {
+            transaction.RollBack();
+            throw new InvalidOperationException("Nothing was written: " + string.Join("; ", result.Failed.Take(5)));
+        }
+        if (transaction.Commit() != TransactionStatus.Committed)
+            throw new InvalidOperationException("Revit did not accept the change, and nothing was written.");
+        Log.Write($"cambio di parametro: {result.Changed.Count} elementi, {result.Failed.Count} no");
+        return result;
+    });
 
     public ReplacePlan TryReplace(ReplaceRequest request, TestDefinition? test, SearchOptions options, int limit) => _bridge.Run(app =>
     {
@@ -1553,7 +1773,14 @@ public sealed class RevitModelSource : IModelSource
         {
             if (doc.GetElement(new ElementId(typeId)) is not ElementType to) throw new KeyNotFoundException($"No type with id {typeId}: see list_types.");
             if (to.Category?.Id.Value != elements[0].Category?.Id.Value)
-                throw new ArgumentException($"The type {typeId} is of the category «{to.Category?.Name}», the elements of «{plan.Category}»: a type never crosses categories.");
+            {
+                if (to is not FamilySymbol)
+                    throw new ArgumentException($"The type {typeId} is of the category «{to.Category?.Name}», the elements of «{plan.Category}»: only a family type can take the place of elements of another category.");
+                if (elements.Any(x => x is not FamilyInstance fi || (fi.Host is not null && fi.Host is not Level) || fi.Location is not LocationPoint))
+                    throw new ArgumentException("Only family elements placed by a point and not hosted on a wall or a face can take a family of another category. For the others choose a type of the same category, or replace them by hand.");
+                if (request.ChangesSize) throw new ArgumentException("A size cannot be changed together with a family of another category.");
+                plan.NewFamily = true;
+            }
             plan.ToType = new TypeInfo { Id = to.Id.Value, Category = to.Category?.Name ?? "", CategoryCode = CodeOf(to.Category) ?? "", Family = to.FamilyName ?? "", Name = to.Name };
         }
         if (request.ChangesSize)
@@ -1567,6 +1794,10 @@ public sealed class RevitModelSource : IModelSource
             }
         }
         plan.Touched = plan.Elements.Concat(plan.Fittings).Distinct().ToList();
+        if (plan.NewFamily)
+            foreach (Element e in elements)
+                foreach (long id in JoinedOwners(e))
+                    if (!plan.Touched.Contains(id)) plan.Touched.Add(id);
 
         // In a workshared model even a change that is undone may leave the elements borrowed: there the
         // trial only reads, and says so.
@@ -1603,11 +1834,14 @@ public sealed class RevitModelSource : IModelSource
             if (transaction.HasStarted()) transaction.RollBack();
         }
         plan.Tried = true;
+        plan.Reconnect = trial.Reconnect;
         plan.Lost = trial.Lost;
         plan.Disconnected = trial.Disconnected;
         plan.Warnings.AddRange(trial.Failed.Select(f => "Would not change: " + f));
         if (request.TypeId is not null && elements.Any(e => e is FamilyInstance))
             plan.Warnings.Add("A family of another kind may have its insertion point elsewhere: check the position of the new elements.");
+        if (plan.NewFamily)
+            plan.Warnings.Add("Each element is deleted and a new one placed: the new ones get new ids, so their clashes show as resolved and new at the next run.");
         return plan;
     });
 
@@ -1616,6 +1850,10 @@ public sealed class RevitModelSource : IModelSource
         Document doc = ActiveDoc(app);
         List<Element> elements = ToReplace(doc, request, limit);
         var touched = elements.Select(e => e.Id).ToList();
+        bool newFamily = request.TypeId is long target && doc.GetElement(new ElementId(target)) is FamilySymbol symbol && symbol.Category?.Id.Value != elements[0].Category?.Id.Value;
+        if (newFamily)
+            foreach (Element e in elements)
+                foreach (long id in JoinedOwners(e)) touched.Add(new ElementId(id));
         if (request.ChangesSize)
             foreach (Element e in elements)
                 foreach (long id in JoinedOwners(e))

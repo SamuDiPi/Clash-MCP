@@ -78,6 +78,12 @@ public interface IModelSource
     /// <summary>Changes the type or the size as one change, and writes back the parameters the change emptied.</summary>
     ReplaceResult Replace(ReplaceRequest request, int limit);
 
+    /// <summary>What writing a value on a parameter of the elements would do: who has it, who has it read-only, the values now.</summary>
+    ParameterPlan TrySetParameter(SetParameterRequest request, int limit);
+
+    /// <summary>Writes the value as one change.</summary>
+    ParameterResult SetParameter(SetParameterRequest request, int limit);
+
     /// <summary>
     /// The buried straight pieces chosen by the settings, with their network, their size, the depth of
     /// their top below the ground and what each end is joined to; and the chambers.
@@ -135,5 +141,7 @@ public interface IApprover
     Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
     Decision ConfirmBypass(BypassOutcome outcome);
     Decision ConfirmReplace(ReplaceOutcome outcome);
+    Decision ConfirmParameter(ParameterOutcome outcome);
+    Decision ConfirmParameterNames(StudioNames names);
     Decision ConfirmBuriedSettings(BuriedSettings settings);
 }

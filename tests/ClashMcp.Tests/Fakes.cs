@@ -90,7 +90,12 @@ sealed class FakeSource : IModelSource
 
     public BypassPlan Jump = new();
     public BypassRequest? Jumped;
-    public BypassPlan TryBypass(BypassRequest request, TestDefinition test, SearchOptions options) => Jump;
+    public Dictionary<string, BypassPlan?> JumpToward = new();
+    public BypassPlan TryBypass(BypassRequest request, TestDefinition test, SearchOptions options)
+    {
+        if (request.Direction is null || !JumpToward.TryGetValue(request.Direction, out BypassPlan? plan)) return Jump;
+        return plan ?? throw new InvalidOperationException("does not fit");
+    }
     public BypassResult Bypass(BypassRequest request)
     {
         Jumped = request;
@@ -107,6 +112,15 @@ sealed class FakeSource : IModelSource
     {
         Swapped = request;
         return new ReplaceResult { Changed = Swap.Elements.ToList(), Restored = { "Impianto → 1" }, Lost = Swap.Lost.ToList() };
+    }
+
+    public ParameterPlan Param = new();
+    public SetParameterRequest? ParamWritten;
+    public ParameterPlan TrySetParameter(SetParameterRequest request, int limit) => Param;
+    public ParameterResult SetParameter(SetParameterRequest request, int limit)
+    {
+        ParamWritten = request;
+        return new ParameterResult { Changed = Param.ToChange.ToList() };
     }
 
     public BuriedModel Buried = new();
@@ -145,6 +159,8 @@ sealed class FakeApprover : IApprover
     public Decision ConfirmBypass(BypassOutcome outcome) { Asked++; LastJump = outcome; return Answer; }
     public ReplaceOutcome? LastSwap;
     public Decision ConfirmReplace(ReplaceOutcome outcome) { Asked++; LastSwap = outcome; return Answer; }
+    public Decision ConfirmParameter(ParameterOutcome outcome) { Asked++; return Answer; }
+    public Decision ConfirmParameterNames(StudioNames names) { Asked++; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public int LastRulesAsked;
@@ -175,7 +191,7 @@ static class Make
     {
         var source = new FakeSource();
         var approver = new FakeApprover();
-        var service = new ClashService(source, approver);
+        var service = new ClashService(source, approver, Path.Combine(source.Dir, "nomi-parametri.json"));
         service.SaveTest(new TestDefinition { Name = "pipes-beams", CategoriesA = { "Pipes" }, CategoriesB = { "Structural Framing" } });
         return (service, source, approver);
     }

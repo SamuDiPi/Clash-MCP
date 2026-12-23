@@ -163,6 +163,106 @@ public class ConnectorTests
     }
 
     [Fact]
+    public void A_jump_asked_by_direction_tries_every_side_and_keeps_the_one_that_touches_least()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo tray = El(1, "Pipes"), beam = El(10, "Structural Framing"), beam2 = El(11, "Structural Framing"), wall = El(20, "Walls"), duct = El(30, "Pipes");
+        source.Next = new() { Raw(tray, beam) };
+        service.RunTest("pipes-beams", 10);
+        ElementInfo top = El(-2, "Pipes");
+        BypassPlan Plan(double rise, params RawClash[] clashes) => new() { Kind = "cableTray", RiseMm = rise, Touched = { 1 }, Temporary = { -1, -2, -3 }, Clashes = clashes.ToList() };
+        source.JumpToward = new()
+        {
+            ["over"] = Plan(350, Raw(top, wall)),            // clears both beams, touches a wall
+            ["under"] = Plan(300, Raw(top, beam2)),          // lower, but still on the second beam
+            ["left"] = Plan(250),                            // touches nothing at all
+            ["right"] = null,                                // does not fit
+        };
+        var obstacle = new ElementRef("", 10);
+        var more = new[] { new ElementRef("", 11) };
+
+        Assert.Throws<ArgumentException>(() => service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 0, direction: "over"));            // no clearance
+        Assert.Throws<ArgumentException>(() => service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 300, direction: "over", clearanceMm: 100));
+        Assert.Throws<ArgumentException>(() => service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 0, direction: "diagonal", clearanceMm: 100));
+
+        BypassOutcome under = service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 0, moreObstacles: more, direction: "under", clearanceMm: 100);
+        Assert.False(under.ObstacleCleared);                      // the second beam counts as an obstacle too
+        Assert.Equal(("under", 100d), (under.Direction, under.ClearanceMm!.Value));
+
+        BypassOutcome best = service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 0, moreObstacles: more, direction: "auto", clearanceMm: 100);
+        Assert.Equal("left", best.Direction);
+        Assert.Empty(best.Hits);
+        Assert.Equal(new[] { "left", "over", "under", "right" }, best.Alternatives!.Select(a => a.Direction));
+        Assert.NotNull(best.Alternatives!.Single(a => a.Direction == "right").Error);
+
+        approver.Answer = Decision.Approved;
+        Assert.True(service.ApplyBypass("pipes-beams", 1, obstacle, 0, 0, 0, moreObstacles: more, direction: "auto", clearanceMm: 100).Applied);
+        Assert.Equal(("left", 100d, 11L), (source.Jumped!.Direction, source.Jumped.ClearanceMm!.Value, source.Jumped.MoreObstacles.Single().Id));
+
+        source.JumpToward = new() { ["over"] = null, ["under"] = null, ["left"] = null, ["right"] = null };
+        Assert.Throws<InvalidOperationException>(() => service.TryBypass("pipes-beams", 1, obstacle, 0, 0, 0, direction: "auto", clearanceMm: 100));
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void One_value_goes_on_many_elements_only_after_the_yes_and_the_studio_names_are_used()
+    {
+        var (service, source, approver) = Service();
+        source.Param = new ParameterPlan { ToChange = { 1, 2 }, Already = { 3 }, Missing = { 4 }, Kind = "String", Before = { "1: a vista" } };
+        var request = new SetParameterRequest { Ids = { 1, 2, 3, 4 }, Name = " Posa ", Value = "interrata" };
+        ParameterOutcome tried = service.TrySetParameter(request);
+        Assert.Equal(("Posa", 2), (tried.Name, tried.Plan.ToChange.Count));
+        Assert.Null(source.ParamWritten);
+        Assert.Throws<ArgumentException>(() => service.TrySetParameter(new SetParameterRequest { Name = "Posa", Value = "x" }));
+        Assert.Throws<ArgumentException>(() => service.TrySetParameter(new SetParameterRequest { Ids = { 1 }, Name = " ", Value = "x" }));
+
+        approver.Answer = Decision.Rejected;
+        Assert.False(service.ApplySetParameter(request).Applied);
+        approver.Answer = Decision.Approved;
+        Assert.True(service.ApplySetParameter(request).Applied);
+        Assert.Equal("interrata", source.ParamWritten!.Value);
+        source.Param = new ParameterPlan { Already = { 1 } };
+        Assert.Throws<InvalidOperationException>(() => service.ApplySetParameter(request));
+
+        // The names of the studio: the base rules on laying and the parameters a jump copies follow them.
+        Assert.Equal(("Impianto", "Posa"), (service.GetParameterNames().System, service.GetParameterNames().Laying));
+        Assert.Throws<ArgumentException>(() => service.SetParameterNames(new StudioNames { System = " ", Laying = "Posa" }));
+        approver.Answer = Decision.Rejected;
+        Assert.False(service.SetParameterNames(new StudioNames { System = "Sistema", Laying = "Tipo posa" }).Saved);
+        approver.Answer = Decision.Approved;
+        Assert.True(service.SetParameterNames(new StudioNames { System = " Sistema ", Laying = "Tipo posa", TrayParameters = new() { "Coperchio", "Impianto elettrico" } }).Saved);
+        Assert.Equal("Sistema", service.GetParameterNames().System);
+        Assert.Contains(service.ListBaseRules().Single(b => b.Code == "B05").Conditions, c => c.Field == "param:Posa"); // the ready-made text stays
+        service.ApplyBaseRules(new[] { "B05" }, "assistant");
+        Assert.Contains(service.ListRules().Single(r => r.Name.StartsWith("[B05]")).Conditions, c => c.Field == "param:Tipo posa");
+        StudioNames names = service.GetParameterNames();
+        Assert.Equal(new[] { "Workset", "Coperchio", "Impianto elettrico" }, KeptParameters.Names("cableTray", names));
+        Assert.Equal("Impianto elettrico", KeptParameters.Find("cableTray", "IMPIANTO ELETTRICO", names));
+        Assert.Null(KeptParameters.Find("cableTray", "Impianto", names));                  // the whole name must match
+        Assert.Equal("Impianto", KeptParameters.Find("cableTray", "Impianto"));             // without a list, the usual words
+
+        // Saved for the next start of the program on this computer.
+        var again = new ClashService(source, approver, Path.Combine(source.Dir, "nomi-parametri.json"));
+        Assert.Equal("Tipo posa", again.GetParameterNames().Laying);
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void A_problem_report_has_what_the_colleague_needs_to_understand_it()
+    {
+        var (service, source, approver) = Service();
+        (string path, string text) = service.ReportProblem("scavallo della passerella", "un tratto dritto tra le curve", "le curve sono staccate", new long[] { 123, 456, 123 }, "apply_bypass id 123 obstacle 456 dzMm 120");
+        Assert.True(File.Exists(path));
+        Assert.Contains("Versione: ", text);
+        Assert.Contains("ID coinvolti: 123, 456", text);
+        Assert.Contains("le curve sono staccate", text);
+        Assert.Contains("apply_bypass id 123", text);
+        Assert.Equal(text, File.ReadAllText(path));
+        Assert.Throws<ArgumentException>(() => service.ReportProblem(" ", null, null, Array.Empty<long>(), null));
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
     public void Asked_what_it_can_do_it_answers_without_a_model_and_names_only_real_requests()
     {
         Assert.NotEmpty(Capabilities.All);

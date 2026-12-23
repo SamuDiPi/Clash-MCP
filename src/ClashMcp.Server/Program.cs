@@ -230,6 +230,10 @@ public sealed class McpServer
         "When you are not sure what a clash is, look at it: show_clash with image=true returns a picture. " +
         "Never try or propose the move of one piece alone: move what belongs together, with follow=connected or with ids, so that slopes and joints are kept. " +
         "When moving a whole tray or conduit run is too much, propose a jump over the obstacle with try_bypass and apply_bypass (also for pipes and ducts, and over several pieces in one line): the new pieces and fittings keep the workset and the parameters of the piece they are joined to. " +
+        "For a jump prefer direction (or auto) with clearanceMm asked to the user over an offset you pick. " +
+        "Look up the studio's parameter names with get_parameter_names before using a parameter by name. " +
+        "When the user says something went wrong, offer report_problem. " +
+        "To write one value on many elements use try_set_parameter and apply_set_parameter. " +
         "To change elements into another type of the same category, or straight pieces into another size, use list_types, try_replace and apply_replace; the user picks the type and the size. " +
         "Buried networks are checked on distances, depth, slope and stretches between chambers with check_buried, after the user gave the limits: never propose those values yourself. " +
         "Crossings of structure, slabs and walls can be read as a request for openings with list_openings; the margin around each installation is asked to the user. " +

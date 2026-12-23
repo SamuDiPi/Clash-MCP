@@ -76,6 +76,41 @@ public static class Log
         }
     }
 
+    /// <summary>The last lines of the diary, oldest first. Empty when the diary is off.</summary>
+    public static List<string> Tail(int count)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                if (_path is null || !File.Exists(_path)) return new List<string>();
+                string[] lines = File.ReadAllLines(_path);
+                return lines.Skip(Math.Max(0, lines.Length - count)).ToList();
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return new List<string>();
+            }
+        }
+    }
+
+    /// <summary>The last line of the diary that contains the text, or null.</summary>
+    public static string? LastLine(string contains)
+    {
+        lock (Gate)
+        {
+            try
+            {
+                if (_path is null || !File.Exists(_path)) return null;
+                return File.ReadLines(_path).LastOrDefault(l => l.Contains(contains, StringComparison.Ordinal));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
     /// <summary>Records an error in full, with where in the code it happened.</summary>
     public static void Error(string where, Exception e) => Write($"ERRORE in {where}: {e}");
 }

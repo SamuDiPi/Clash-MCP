@@ -129,10 +129,17 @@ public sealed class ClashService
         public CancellationTokenSource Cancel = new();
     }
 
-    public ClashService(IModelSource source, IApprover approver)
+    readonly string _namesPath;
+    StudioNames _names;
+
+    /// <param name="namesPath">Where the names of the studio's parameters are kept; by default in the settings of the user.</param>
+    public ClashService(IModelSource source, IApprover approver, string? namesPath = null)
     {
         _source = source;
         _approver = approver;
+        _namesPath = namesPath ?? StudioNames.DefaultPath;
+        _names = StudioNames.Load(_namesPath);
+        StudioNames.Current = _names;
     }
 
     // ---- model and store -------------------------------------------------
@@ -816,6 +823,15 @@ public sealed class ClashService
         _data.Rules.LastOrDefault(r => r.Name.StartsWith("[" + b.Code + "]", StringComparison.OrdinalIgnoreCase) && r.State != RuleState.Rejected)
         ?? _data.Rules.LastOrDefault(r => r.Name.StartsWith("[" + b.Code + "]", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>A base rule as a rule of this studio: the parameter of laying with the studio's name.</summary>
+    Rule Local(BaseRule b)
+    {
+        Rule rule = b.ToRule();
+        foreach (Condition c in rule.Conditions)
+            if (string.Equals(c.Field, "param:Posa", StringComparison.OrdinalIgnoreCase)) c.Field = "param:" + _names.Laying;
+        return rule;
+    }
+
     /// <summary>The ready-made rules for integrated design, each with what it is in the register now.</summary>
     public List<BaseRuleStatus> ListBaseRules()
     {
@@ -827,7 +843,7 @@ public sealed class ClashService
                 return new BaseRuleStatus
                 {
                     Code = b.Code, Group = b.Group, Name = b.Name, Reason = b.Reason, Severity = b.Severity, Conditions = b.Conditions,
-                    State = mine?.State.ToString(), RuleId = mine?.Id, Matches = Preview(mine ?? b.ToRule()).Matches,
+                    State = mine?.State.ToString(), RuleId = mine?.Id, Matches = Preview(mine ?? Local(b)).Matches,
                 };
             }).ToList();
     }
@@ -853,7 +869,7 @@ public sealed class ClashService
                 if (mine?.State == RuleState.Approved) { outcome.AlreadyApproved.Add(b.Code); continue; }
                 if (mine is null || mine.State == RuleState.Rejected)
                 {
-                    mine = b.ToRule();
+                    mine = Local(b);
                     mine.Id = "R" + _data.NextRuleNumber++;
                     mine.State = RuleState.Proposed;
                     mine.ProposedBy = proposedBy;
@@ -1004,21 +1020,38 @@ public sealed class ClashService
 
     // ---- going over an obstacle ---------------------------------------
 
-    /// <summary>What a jump of a tray or conduit over an obstacle would do. Nothing changes in the model.</summary>
-    public BypassOutcome TryBypass(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm = null, double? angleDeg = null)
+    /// <summary>Where a jump can go when it is asked by direction; "auto" tries them all.</summary>
+    public static readonly string[] Directions = { "over", "under", "left", "right" };
+
+    /// <summary>What a jump of a tray, conduit, pipe or duct over one or more obstacles would do. Nothing changes in the model.</summary>
+    public BypassOutcome TryBypass(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm = null, double? angleDeg = null,
+                                   IReadOnlyList<ElementRef>? moreObstacles = null, string? direction = null, double? clearanceMm = null)
     {
         Sync();
-        return BypassTrial(testName, id, obstacle, dxMm, dyMm, dzMm, marginMm, angleDeg).Outcome;
+        return BypassTrial(testName, id, obstacle, dxMm, dyMm, dzMm, marginMm, angleDeg, moreObstacles, direction, clearanceMm).Outcome;
     }
 
-    (BypassOutcome Outcome, BypassRequest Request) BypassTrial(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm, double? angleDeg)
+    (BypassOutcome Outcome, BypassRequest Request) BypassTrial(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm, double? angleDeg,
+                                                               IReadOnlyList<ElementRef>? moreObstacles, string? direction, double? clearanceMm)
     {
-        if (dxMm == 0 && dyMm == 0 && dzMm == 0) throw new ArgumentException("Say where the piece must pass: dzMm to go over or under, dxMm or dyMm to go round.");
+        direction = string.IsNullOrWhiteSpace(direction) ? null : direction.Trim().ToLowerInvariant();
+        bool offset = dxMm != 0 || dyMm != 0 || dzMm != 0;
+        if (offset && direction is not null) throw new ArgumentException("Give either the offset (dxMm, dyMm, dzMm) or a direction, not both.");
+        if (!offset && direction is null)
+            throw new ArgumentException("Say where the piece must pass: a direction (over, under, left, right or auto) with clearanceMm, or the offset: dzMm to go over or under, dxMm or dyMm to go round.");
+        if (direction is not null && direction != "auto" && !Directions.Contains(direction)) throw new ArgumentException("direction must be over, under, left, right or auto.");
+        if (direction is not null && clearanceMm is null) throw new ArgumentException("With a direction give clearanceMm, the distance to keep from the obstacles: ask the user, never choose it yourself.");
+        if (clearanceMm < 0) throw new ArgumentException("clearanceMm cannot be negative.");
         double angle = angleDeg ?? 45, margin = marginMm ?? 100;
         if (angle < 15 || angle > 90) throw new ArgumentException("angle must be between 15 and 90 degrees.");
         if (margin < 0) throw new ArgumentException("marginMm cannot be negative.");
         if (id <= 0 || obstacle.Id <= 0) throw new ArgumentException("Give the id of the piece and the id of the obstacle.");
-        var request = new BypassRequest { Id = id, Obstacle = obstacle, DxMm = dxMm, DyMm = dyMm, DzMm = dzMm, MarginMm = margin, AngleDeg = angle };
+        var request = new BypassRequest
+        {
+            Id = id, Obstacle = obstacle, DxMm = dxMm, DyMm = dyMm, DzMm = dzMm, MarginMm = margin, AngleDeg = angle,
+            MoreObstacles = (moreObstacles ?? Array.Empty<ElementRef>()).Where(o => o.Id > 0 && o != obstacle).Distinct().ToList(),
+            Direction = direction == "auto" ? null : direction, ClearanceMm = clearanceMm,
+        };
         TestDefinition test;
         var options = new SearchOptions();
         lock (_lock)
@@ -1027,23 +1060,62 @@ public sealed class ClashService
             options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
             request.Buried = _data.Buried;
         }
-        BypassPlan plan = _source.TryBypass(request, test, options);
-        EditStatus edit = _source.EditState(plan.Touched.Select(t => new ElementRef("", t)).ToList());
 
+        BypassOutcome outcome;
+        BypassPlan plan;
+        if (direction != "auto")
+        {
+            plan = _source.TryBypass(request, test, options);
+            outcome = BypassOutcomeOf(plan, request, test);
+        }
+        else
+        {
+            // Every direction is tried; the one that clears the obstacles touching the least wins, then the lowest.
+            var tries = new List<(BypassRequest Request, BypassPlan? Plan, BypassOutcome? Outcome, string? Error)>();
+            foreach (string d in Directions)
+            {
+                BypassRequest r = request.Toward(d);
+                try
+                {
+                    BypassPlan p = _source.TryBypass(r, test, options);
+                    tries.Add((r, p, BypassOutcomeOf(p, r, test), null));
+                }
+                catch (Exception e) when (e is InvalidOperationException or ArgumentException)
+                {
+                    tries.Add((r, null, null, e.Message));
+                }
+            }
+            var good = tries.Where(t => t.Outcome is not null)
+                            .OrderByDescending(t => t.Outcome!.ObstacleCleared).ThenBy(t => t.Outcome!.Hits.Count).ThenBy(t => t.Outcome!.RiseMm).ToList();
+            if (good.Count == 0)
+                throw new InvalidOperationException("No direction works: " + string.Join(" ", tries.Select(t => $"{t.Request.Direction}: {t.Error}")));
+            (request, plan, outcome) = (good[0].Request, good[0].Plan!, good[0].Outcome!);
+            outcome.Alternatives = good.Concat(tries.Where(t => t.Outcome is null)).Select(t => new BypassChoice
+            {
+                Direction = t.Request.Direction ?? "", RiseMm = t.Outcome?.RiseMm, Hits = t.Outcome?.Hits.Count, ObstacleCleared = t.Outcome?.ObstacleCleared, Error = t.Error,
+            }).ToList();
+        }
+        EditStatus edit = _source.EditState(plan.Touched.Select(t => new ElementRef("", t)).ToList());
+        outcome.Edit = edit.Shared ? edit : null;
+        return (outcome, request);
+    }
+
+    BypassOutcome BypassOutcomeOf(BypassPlan plan, BypassRequest request, TestDefinition test)
+    {
         var temporary = plan.Temporary.ToHashSet();
         bool IsNew(ElementInfo e) => e.Document.Length == 0 && temporary.Contains(e.Id);
         var outcome = new BypassOutcome
         {
-            Id = id, Obstacle = obstacle.Id, Kind = plan.Kind,
+            Id = request.Id, Obstacle = request.Obstacle.Id, MoreObstacles = request.MoreObstacles.Count > 0 ? request.MoreObstacles : null, Kind = plan.Kind,
+            Direction = plan.Direction ?? request.Direction, ClearanceMm = request.ClearanceMm,
             LengthMm = plan.LengthMm, RiseMm = plan.RiseMm, LeavesAtMm = plan.LeavesAtMm, ReturnsAtMm = plan.ReturnsAtMm, TopLengthMm = plan.TopLengthMm,
             RequestedRiseMm = plan.RequestedRiseMm, MinRiseMm = plan.MinRiseMm, FittingMm = plan.FittingMm,
-            MarginMm = plan.MarginMm > 0 ? plan.MarginMm : margin, AngleDeg = angle,
-            Parameters = KeptParameters.Names(plan.Kind),
+            MarginMm = plan.MarginMm > 0 ? plan.MarginMm : request.MarginMm, AngleDeg = request.AngleDeg,
+            Parameters = KeptParameters.Names(plan.Kind, _names),
             NewSegments = plan.Pieces.Count > 1 ? 3 : 4,
             Pieces = plan.Pieces.Count > 1 ? plan.Pieces : null,
             Removed = Some(plan.Removed), Carried = Some(plan.Carried), ByHand = Some(plan.ByHand), Lost = Some(plan.Lost),
             Warnings = plan.Warnings.Count > 0 ? plan.Warnings : null,
-            Edit = edit.Shared ? edit : null,
         };
         static List<long>? Some(List<long> ids) => ids.Count > 0 ? ids : null;
         if (plan.Network is string network && request.Buried is BuriedSettings buried)
@@ -1058,19 +1130,21 @@ public sealed class ClashService
         {
             if (IsNew(r.A) == IsNew(r.B)) continue;           // between the new pieces, where the fittings will be
             ElementInfo other = IsNew(r.A) ? r.B : r.A;
-            if (other.Document.Length == 0 && (other.Id == id || replaced.Contains(other.Id))) continue; // the pieces themselves, not cut yet in the trial
+            if (other.Document.Length == 0 && (other.Id == request.Id || replaced.Contains(other.Id))) continue; // the pieces themselves, not cut yet in the trial
             if (!outcome.Hits.Any(h => h.Id == other.Id && string.Equals(h.Document, other.Document, StringComparison.OrdinalIgnoreCase)))
                 outcome.Hits.Add(other);
         }
-        outcome.ObstacleCleared = !outcome.Hits.Any(h => h.Id == obstacle.Id && string.Equals(h.Document, obstacle.Document, StringComparison.OrdinalIgnoreCase));
-        return (outcome, request);
+        var obstacles = request.MoreObstacles.Append(request.Obstacle).ToList();
+        outcome.ObstacleCleared = !outcome.Hits.Any(h => obstacles.Any(o => h.Id == o.Id && string.Equals(h.Document, o.Document, StringComparison.OrdinalIgnoreCase)));
+        return outcome;
     }
 
     /// <summary>Builds the jump after showing the person at the model what it does.</summary>
-    public BypassOutcome ApplyBypass(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm = null, double? angleDeg = null)
+    public BypassOutcome ApplyBypass(string testName, long id, ElementRef obstacle, double dxMm, double dyMm, double dzMm, double? marginMm = null, double? angleDeg = null,
+                                     IReadOnlyList<ElementRef>? moreObstacles = null, string? direction = null, double? clearanceMm = null)
     {
         Sync();
-        (BypassOutcome outcome, BypassRequest request) = BypassTrial(testName, id, obstacle, dxMm, dyMm, dzMm, marginMm, angleDeg);
+        (BypassOutcome outcome, BypassRequest request) = BypassTrial(testName, id, obstacle, dxMm, dyMm, dzMm, marginMm, angleDeg, moreObstacles, direction, clearanceMm);
         if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
         Decision decision = _approver.ConfirmBypass(outcome);
         outcome.UserDecision = decision.ToString();
@@ -1123,6 +1197,7 @@ public sealed class ClashService
         var outcome = new ReplaceOutcome
         {
             Count = plan.Elements.Count, Elements = plan.Elements, Category = plan.Category, FromTypes = plan.FromTypes, ToType = plan.ToType,
+            NewFamily = plan.NewFamily, Reconnect = plan.Reconnect.Count > 0 ? plan.Reconnect : null,
             WidthMm = request.WidthMm, HeightMm = request.HeightMm, DiameterMm = request.DiameterMm,
             Fittings = plan.Fittings.Count > 0 ? plan.Fittings : null, Tried = plan.Tried,
             Lost = plan.Lost.Count > 0 ? plan.Lost : null, Disconnected = plan.Disconnected.Count > 0 ? plan.Disconnected : null,
@@ -1164,6 +1239,135 @@ public sealed class ClashService
             outcome.Applied = outcome.Built.Changed.Count > 0;
         }
         return outcome;
+    }
+
+    // ---- writing a parameter on many elements -----------------------
+
+    static SetParameterRequest Checked(SetParameterRequest request)
+    {
+        request.Ids = request.Ids.Where(id => id > 0).Distinct().ToList();
+        if (request.Ids.Count == 0 && request.SameTypeAs is null) throw new ArgumentException("Give the ids of the elements, or sameTypeAs with the id of one element to change all those of its type.");
+        if (request.Ids.Count > 0 && request.SameTypeAs is not null) throw new ArgumentException("Give either ids or sameTypeAs, not both.");
+        if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Give the name of the parameter.");
+        if (request.Ids.Count > MaxReplaced) throw new ArgumentException($"More than {MaxReplaced} elements: change them in smaller groups.");
+        request.Name = request.Name.Trim();
+        request.Value ??= "";
+        return request;
+    }
+
+    /// <summary>What writing the value would do. Nothing changes in the model.</summary>
+    public ParameterOutcome TrySetParameter(SetParameterRequest request)
+    {
+        Sync();
+        return ParameterTrial(Checked(request));
+    }
+
+    ParameterOutcome ParameterTrial(SetParameterRequest request)
+    {
+        ParameterPlan plan = _source.TrySetParameter(request, MaxReplaced);
+        EditStatus edit = plan.ToChange.Count == 0 ? new EditStatus() : _source.EditState(plan.ToChange.Select(id => new ElementRef("", id)).ToList());
+        return new ParameterOutcome { Name = request.Name, Value = request.Value, Plan = plan, Edit = edit.Shared ? edit : null };
+    }
+
+    /// <summary>Writes the value after the person at the model agrees.</summary>
+    public ParameterOutcome ApplySetParameter(SetParameterRequest request)
+    {
+        Sync();
+        ParameterOutcome outcome = ParameterTrial(Checked(request));
+        if (outcome.Plan.ToChange.Count == 0) throw new InvalidOperationException("No element would change: they already have that value, or they do not have the parameter, or it cannot be written.");
+        if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
+        Decision decision = _approver.ConfirmParameter(outcome);
+        outcome.UserDecision = decision.ToString();
+        if (decision == Decision.Approved)
+        {
+            outcome.Done = _source.SetParameter(request, MaxReplaced);
+            outcome.Applied = outcome.Done.Changed.Count > 0;
+        }
+        return outcome;
+    }
+
+    // ---- the names of the studio's parameters -----------------------
+
+    public StudioNames GetParameterNames()
+    {
+        lock (_lock) return _names;
+    }
+
+    /// <summary>Saves the names after the person at the model agrees. They hold for every model on this computer.</summary>
+    public (StudioNames Names, string Decision, bool Saved) SetParameterNames(StudioNames names)
+    {
+        List<string> errors = names.Validate();
+        if (errors.Count > 0) throw new ArgumentException(string.Join("; ", errors));
+        StudioNames clean = names.Trimmed();
+        Decision decision = _approver.ConfirmParameterNames(clean);
+        if (decision != Decision.Approved) return (clean, decision.ToString(), false);
+        clean.ApprovedBy = _approver.UserName;
+        clean.ApprovedAt = Clock();
+        lock (_lock)
+        {
+            clean.Save(_namesPath);
+            _names = clean;
+            StudioNames.Current = clean;
+        }
+        Log.Write("nomi dei parametri dello studio aggiornati");
+        return (clean, decision.ToString(), true);
+    }
+
+    // ---- reporting a problem -------------------------------------------
+
+    /// <summary>
+    /// A text to paste in the chat with the person who follows the tool: version, model, what the
+    /// user did and saw, the ids, the last lines of the diary. Also saved as a file.
+    /// </summary>
+    public (string Path, string Text) ReportProblem(string what, string? expected, string? happened, IReadOnlyList<long> ids, string? request)
+    {
+        if (string.IsNullOrWhiteSpace(what)) throw new ArgumentException("Say what the user was doing.");
+        string model;
+        try
+        {
+            Sync();
+            model = _source.GetModel().Title;
+        }
+        catch (Exception e) when (e is InvalidOperationException or IOException or KeyNotFoundException)
+        {
+            model = "(nessun modello raggiungibile: " + e.Message + ")";
+        }
+        DateTime now = Clock();
+        var t = new StringBuilder();
+        t.AppendLine("SEGNALAZIONE CLASH-MCP");
+        t.AppendLine($"Data: {now:dd/MM/yyyy HH:mm}");
+        t.AppendLine($"Versione: {BuildInfo.Version}");
+        if (Log.LastLine("avviato in Revit") is string start) t.AppendLine("Avvio: " + start);
+        t.AppendLine($"Modello: {model}");
+        t.AppendLine($"Utente: {_approver.UserName}");
+        t.AppendLine();
+        t.AppendLine("Cosa stavo facendo: " + what.Trim());
+        if (!string.IsNullOrWhiteSpace(expected)) t.AppendLine("Cosa mi aspettavo: " + expected.Trim());
+        if (!string.IsNullOrWhiteSpace(happened)) t.AppendLine("Cosa è successo: " + happened.Trim());
+        if (ids.Count > 0) t.AppendLine("ID coinvolti: " + string.Join(", ", ids.Distinct()));
+        if (!string.IsNullOrWhiteSpace(request)) t.AppendLine("Operazione chiesta: " + request.Trim());
+        List<string> diary = Log.Tail(40);
+        if (diary.Count > 0)
+        {
+            t.AppendLine();
+            t.AppendLine("Ultime righe del diario:");
+            foreach (string line in diary) t.AppendLine("  " + line);
+        }
+        string path;
+        lock (_lock)
+        {
+            string name = $"segnalazione-{now:yyyyMMdd-HHmm}";
+            if (_path is not null) path = ExportPath(name, ".txt");
+            else
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Clash-MCP", "segnalazioni");
+                Directory.CreateDirectory(dir);
+                path = Path.Combine(dir, name + ".txt");
+            }
+        }
+        File.WriteAllText(path, t.ToString(), new global::System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        Log.Write("segnalazione preparata");
+        return (path, t.ToString());
     }
 
     // ---- buried networks ----------------------------------------------
@@ -1303,7 +1507,7 @@ public sealed class ClashService
                     sb.AppendLine();
                     rows++;
                 }
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            File.WriteAllText(path, sb.ToString(), new global::System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
             return (path, rows);
         }
 
@@ -1384,7 +1588,7 @@ public sealed class ClashService
             group.Picture = picture.Data;
             pictures++;
         }
-        File.WriteAllText(path, ReportWriter.Html(data), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        File.WriteAllText(path, ReportWriter.Html(data), new global::System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         return (path, data.Groups.Count, pictures);
     }
 
@@ -1577,7 +1781,7 @@ public sealed class ClashService
                 }.Select(Cell));
                 sb.AppendLine();
             }
-            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+            File.WriteAllText(path, sb.ToString(), new global::System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
             return (path, rows.Count);
         }
 

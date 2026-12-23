@@ -66,6 +66,11 @@ public static class Tools
         ["try_bypass"] = ("Prova uno scavallo", ToolKind.Read),
         ["apply_bypass"] = ("Crea uno scavallo", ToolKind.Destructive),
         ["list_types"] = ("Tipi disponibili", ToolKind.Read),
+        ["try_set_parameter"] = ("Prova a cambiare un parametro", ToolKind.Read),
+        ["apply_set_parameter"] = ("Cambia un parametro", ToolKind.Destructive),
+        ["get_parameter_names"] = ("Nomi dei parametri dello studio", ToolKind.Read),
+        ["set_parameter_names"] = ("Imposta i nomi dei parametri", ToolKind.Write),
+        ["report_problem"] = ("Segnala un problema", ToolKind.Write),
         ["try_replace"] = ("Prova una sostituzione", ToolKind.Read),
         ["apply_replace"] = ("Sostituisci elementi", ToolKind.Destructive),
         ["get_buried_settings"] = ("Limiti per le reti interrate", ToolKind.Read),
@@ -344,18 +349,22 @@ public static class Tools
             new("try_bypass",
                 "What would happen if a straight cable tray or conduit jumped over (or under, or round) an obstacle instead of being moved whole: the piece is cut before and after the obstacle, the part between is rebuilt aside by the given offset, and two ramps with four fittings join it to what stays. Use it when moving the whole run is too much, or creates other clashes. Nothing changes in the model. " +
                 "Give the id of the straight piece, the id of the obstacle, and the offset of the raised part from the axis of the piece: dzMm to go over (positive) or under (negative), dxMm/dyMm to go round. 'angle' is the angle of the ramps (15 to 90, default 45; 90 is a square step) and 'marginMm' how far before and after the obstacle the raised part runs (default 100). " +
+                "Prefer direction to an offset: direction=over, under, left or right with clearanceMm (the distance to keep from the obstacles, asked to the user) works out the least offset by itself from the obstacles, the size of the piece and its fittings; direction=auto tries all four and picks the one that clears the obstacles touching the least ('alternatives' lists them): tell the user which one and why. " +
+                "Several obstacles close together in the same stretch (two beams in a row) go in moreObstacles: one jump gets past all of them instead of two jumps one after the other. " +
                 "It also works on a straight pipe or duct: their insulation is not rebuilt, say so. When the jump does not fit in the piece, the pieces that go on in the same line are taken in ('pieces'), and the couplings and whole pieces between them are deleted ('removed'). 'carried' are the boxes and devices fixed on or sitting on the raised part, which move with it; 'byHand' those on the ramps, to place by hand; 'lost' those fixed on a deleted piece, which the modelling program deletes with it: tell the user all three before applying. For a buried piece, coverMm is the depth of the raised part below the ground and coverRequiredMm the least the saved buried settings ask: when coverOk is false say so, and never suggest a depth yourself. " +
                 "The jump always stays joined: before laying it out the fittings of this type and size are measured, and when the offset asked for is less than the least that leaves a straight piece between the two fittings of each ramp, it is raised to that least (riseMm, with requestedRiseMm set and minRiseMm the least): tell the user. The same for the margin when the two fittings of the raised part would not fit. This least is what the fittings need, not a rule of the project. " +
                 "The answer says where the piece leaves its line and where it is back on it (leavesAtMm, returnsAtMm, from the start of the piece), whether the obstacle is cleared, and what the new straight pieces would touch (hits): try another offset or angle until hits is empty. The fittings are not part of the trial. 'parameters' lists what the new pieces and fittings take from the piece: the workset and the parameters the office uses to tell installations apart. The call is refused when the jump does not fit in the piece: then use a steeper angle, a smaller margin, or move the run.",
                 Schema(BypassProps(), "test", "id", "obstacleId"),
                 (s, a) => s.TryBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
-                                      a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"))),
+                                      a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"),
+                                      MoreObstacles(a), a.Str("direction"), a.Number("clearanceMm"))),
 
             new("apply_bypass",
                 "Builds the jump shown by try_bypass, with the same values, as one change the user can undo in one step: new straight pieces and new fittings are created. Every new element takes the workset and the listed parameters of the tray or conduit it is joined to. The user sees the jump in the modelling program and it is built only if they agree: tell them first what you propose, with the ids and the measures. The answer has 'built': the ids of the new pieces and fittings, the parameters copied, and 'notCopied' (name → id) where a new element does not have a parameter or does not let write it: report those, they must be filled by hand. Run the test again afterwards. In a workshared model the piece and what is joined to its far end are borrowed in the user's name.",
                 Schema(BypassProps(), "test", "id", "obstacleId"),
                 (s, a) => s.ApplyBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
-                                        a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"))),
+                                        a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"),
+                                        MoreObstacles(a), a.Str("direction"), a.Number("clearanceMm"))),
 
             new("list_types",
                 "The types loaded in the open model for one category (by name or code, e.g. Electrical Fixtures or OST_GenericModel; see describe_model), each with its family, its name, its id and how many elements have it. Use it before try_replace to find the type to change into: the user picks it, you never choose a type or a size for them on design grounds.",
@@ -372,6 +381,7 @@ public static class Tools
 
             new("try_replace",
                 "What would happen if elements took another type (for example chambers, boxes, light fittings or trays of another family or type: always within one category) or another size (straight trays, conduits, pipes and ducts; their fittings follow). Nothing changes in the model. " +
+                "A type of another category is allowed for family instances that are not hosted on a wall or a face (newFamily=true): each element is deleted and a new one is placed at the same point with the same turn, workset and parameters, and joints are made again where the new family has a connector at the same point; 'reconnect' lists those to join by hand. The new elements get new ids, so their clashes in the register will show as resolved and new at the next run: say so. " +
                 "Give the elements as ids, or as sameTypeAs (the id of one element: all those of its type) with an optional level; then typeId (from list_types) and/or widthMm, heightMm or diameterMm. The type and the size are the user's choice: ask, never pick them yourself. " +
                 "With 'test' the answer says which of their clashes in that test would go (resolved) and which would appear (created). 'lost' are parameters with a value that the new type does not have; 'disconnected' are elements whose joints would break: tell the user both. " +
                 "When 'tried' is false (in a workshared model, so that nothing is borrowed) clashes, parameters and joints were not measured: say so. Ids of every element you name.",
@@ -382,6 +392,56 @@ public static class Tools
                 "Makes the change shown by try_replace, with the same values, as one change the user can undo in one step. The user sees it in the modelling program and it is done only if they agree. Parameters that the change empties but the new type has are written back with their old value, the workset too. Report what was changed, what was not and why, and the parameters lost, with ids.",
                 Schema(ReplaceProps()),
                 (s, a) => s.ApplyReplace(Replacement(a), a.Str("test"))),
+
+            new("try_set_parameter",
+                "What writing one value on a parameter of many elements would do, for example Posa = interrata on all the conduits of a stretch: which elements would change, which already have that value, which do not have the parameter, where it is read-only, where it belongs to the type (not changed: that would change every element of the type), and some values now. Nothing changes in the model. " +
+                "The value is text as the modelling program shows it: a text, sì/no for yes/no, a number with its unit for lengths. The value is the user's: ask, never pick it on design grounds. Name the elements with their ids.",
+                Schema(SelectionProps(("name", Str("Name of the parameter, as in the properties.")), ("value", Str("The value to write."))), "name", "value"),
+                (s, a) => s.TrySetParameter(ParameterRequest(a))),
+
+            new("apply_set_parameter",
+                "Writes the value shown by try_set_parameter, with the same values, as one change the user can undo in one step. The user sees it in the modelling program and it is written only if they agree. Report what changed and what not, with ids.",
+                Schema(SelectionProps(("name", Str("Name of the parameter.")), ("value", Str("The value to write."))), "name", "value"),
+                (s, a) => s.ApplySetParameter(ParameterRequest(a))),
+
+            new("get_parameter_names",
+                "How the studio calls its own parameters on this computer: system (the installation or network, default Impianto), laying (how a piece is laid, default Posa), fireRating (the parameter of the fire rating; null = the standard one), trayParameters and conduitParameters (what a jump copies onto new fittings; null = the usual list). Use these names wherever you look for a parameter by name, for example networkParameter and filterParameter of the buried settings.",
+                Schema(Props()),
+                (s, a) => s.GetParameterNames()),
+
+            new("set_parameter_names",
+                "Saves how the studio calls its parameters, for every model on this computer. It replaces the saved names: read them first and send the whole object. The user sees them in the modelling program and they are saved only if they agree. Ask the user for the exact names as they appear in the properties; never guess them.",
+                Schema(Props(
+                    ("system", Str("Parameter of the installation or network.")),
+                    ("laying", Str("Parameter of the laying.")),
+                    ("fireRating", Str("Parameter of the fire rating; leave out for the standard one.")),
+                    ("trayParameters", StrList("Parameters a new piece or fitting takes from a cable tray; leave out for the usual list.")),
+                    ("conduitParameters", StrList("The same for conduits."))), "system", "laying"),
+                (s, a) =>
+                {
+                    (StudioNames names, string decision, bool saved) = s.SetParameterNames(new StudioNames
+                    {
+                        System = a.Str("system") ?? "", Laying = a.Str("laying") ?? "", FireRating = a.Str("fireRating"),
+                        TrayParameters = a.List("trayParameters") is { Count: > 0 } tray ? tray : null,
+                        ConduitParameters = a.List("conduitParameters") is { Count: > 0 } conduit ? conduit : null,
+                    });
+                    return new { names, userDecision = decision, saved };
+                }),
+
+            new("report_problem",
+                "Prepares a report of a problem for the person who follows the tool: version, model, what the user was doing, what they expected, what happened, the ids involved, the operation asked, and the last lines of the diary (operations and errors, no data of the elements). It is saved as a text file next to the register and returned as text. " +
+                "Use it when the user says something did not work or came out wrong: ask what they did and saw if it is not clear, put the ids you know, then show them the text ready to paste in the chat with their colleagues, and tell them to look it over before sending, since it holds the name of the model.",
+                Schema(Props(
+                    ("what", Str("What the user was doing, in their words.")),
+                    ("expected", Str("What they expected.")),
+                    ("happened", Str("What happened instead, including any error message.")),
+                    ("ids", StrList("Ids of the elements involved.")),
+                    ("request", Str("The operation that was asked, with its values, e.g. apply_bypass id 123 obstacle 456 dzMm 300."))), "what"),
+                (s, a) =>
+                {
+                    (string path, string text) = s.ReportProblem(a.Str("what") ?? "", a.Str("expected"), a.Str("happened"), MoveElements(a).Select(e => e.Id).ToList(), a.Str("request"));
+                    return new { path, text };
+                }),
 
             new("get_buried_settings",
                 "The limits saved for the check of buried networks (conduits and pipes in the ground), or null when none is saved yet. Buried networks are not checked on overlaps but on distances: between networks where they cross and where they run side by side, depth below the ground, slope, and stretches of conduit between chambers.",
@@ -587,7 +647,39 @@ public static class Tools
         ("obstacleDocument", Str("Name of the linked model the obstacle is in. Leave out for the host model.")),
         ("dxMm", Num("Offset of the raised part along x.")), ("dyMm", Num("Offset along y.")), ("dzMm", Num("Offset along z: positive goes over, negative under.")),
         ("angle", Num("Angle of the ramps in degrees, 15 to 90. Default 45.")),
-        ("marginMm", Num("How far before and after the obstacle the raised part runs. Default 100.")));
+        ("marginMm", Num("How far before and after the obstacle the raised part runs. Default 100.")),
+        ("moreObstacles", StrList("Other obstacles in the same stretch, as id for the host model or 'linked model name:id'.")),
+        ("direction", Str("Instead of dxMm/dyMm/dzMm: over, under, left, right, or auto to try them all. Needs clearanceMm.")),
+        ("clearanceMm", Num("With direction: the distance to keep between the piece and the obstacles. Ask the user.")));
+
+    static List<ElementRef> MoreObstacles(JsonElement a)
+    {
+        var refs = new List<ElementRef>();
+        foreach (string text in a.List("moreObstacles"))
+        {
+            int at = text.LastIndexOf(':');
+            string document = at < 0 ? "" : text[..at].Trim();
+            string number = at < 0 ? text : text[(at + 1)..];
+            refs.Add(long.TryParse(number.Trim(), out long id) ? new ElementRef(document, id) : throw new ArgumentException($"'{text}' is not an element id."));
+        }
+        return refs;
+    }
+
+    static JsonObject SelectionProps(params (string Name, JsonObject Schema)[] more) => Props(new[]
+    {
+        ("ids", StrList("Ids of the elements, in the host model.")),
+        ("sameTypeAs", Num("Instead of ids: the id of one element; all the elements of its type.")),
+        ("level", Str("With sameTypeAs: only those on this level.")),
+    }.Concat(more).ToArray());
+
+    static SetParameterRequest ParameterRequest(JsonElement a) => new()
+    {
+        Ids = MoveElements(a).Select(e => e.Id).ToList(),
+        SameTypeAs = a.Number("sameTypeAs") is double same ? (long)same : null,
+        Level = a.Str("level"),
+        Name = a.Str("name") ?? "",
+        Value = a.Str("value") ?? "",
+    };
 
     /// <summary>The elements named by 'ids' and 'id', in the host model.</summary>
     static List<ElementRef> MoveElements(JsonElement a)

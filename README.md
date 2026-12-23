@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.4.0-beta.1, in prova.
+Versione 0.5.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
@@ -125,7 +125,15 @@ Il server e il componente si scambiano la versione a ogni chiamata. Se uno dei d
 
 ## Autoprova
 
-Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocchi lontano dal modello, li cerca, confronta il risultato con quello che la geometria impone (cinque interferenze di volume noto, un contatto che non deve contare) e annulla tutto. Dice se la ricerca funziona su quel computer, senza modificare il modello. Conviene lanciarla in un progetto piccolo, perché controlla anche i modelli generici già presenti.
+Nel pannello Clash-MCP di Revit c'è il pulsante Autoprova. Disegna alcuni blocchi lontano dal modello, li cerca, confronta il risultato con quello che la geometria impone (cinque interferenze di volume noto, un contatto che non deve contare) e annulla tutto. Poi, se nel modello c'è un tipo di passerella, disegna due passerelle attraversate da un ostacolo e prova le modifiche:
+
+- uno scavallo con la distanza dall'ostacolo: lo scostamento calcolato deve passare sopra l'ostacolo a quella distanza, con 4 tratti e 4 raccordi tutti collegati;
+- uno scavallo con uno scostamento troppo piccolo: deve essere alzato al minimo per i raccordi e restare unito;
+- lo spostamento di un tratto con quello che gli è collegato: i raccordi devono seguirlo e restare collegati;
+- il cambio di larghezza e di tipo di una passerella;
+- la scrittura di un valore su un parametro.
+
+Ogni prova dice bene o ERRORE per conto suo, e alla fine tutto viene annullato: il modello non cambia. Conviene lanciarla dopo ogni aggiornamento e in un progetto piccolo, perché la ricerca controlla anche i modelli generici già presenti. Non prova ancora le fasi, gli spazi di rispetto e la sostituzione con una famiglia di un'altra categoria, che richiedono famiglie particolari.
 
 ## Cosa sa fare la ricerca
 
@@ -213,12 +221,28 @@ L'assistente può dare a uno o più elementi **un altro tipo della stessa catego
 
 Workset e parametri compilati restano: se il nuovo tipo ha lo stesso parametro, il valore di prima viene riscritto.
 
+**Con una famiglia di un'altra categoria.** Se il nuovo tipo è di un'altra categoria (per esempio pozzetti modellati come generici da sostituire con la famiglia giusta), ogni elemento viene eliminato e al suo posto ne viene posato uno nuovo, nello stesso punto e con la stessa rotazione, con workset e parametri compilati riscritti. I collegamenti vengono rifatti dove la nuova famiglia ha un connettore nello stesso punto; quelli da ricollegare a mano vengono elencati con l'ID. Gli elementi nuovi hanno ID nuovi: al controllo successivo le loro interferenze risultano risolte e nuove.
+
 Limiti:
 
-- un tipo appartiene a una categoria: una famiglia generica non diventa un apparecchio elettrico;
+- con un'altra categoria vale solo per famiglie non ospitate: quelle su pareti o facce si sostituiscono con un tipo della stessa categoria o a mano;
 - una famiglia diversa può avere il punto di inserimento altrove: controlla la posizione dei nuovi elementi;
 - nei modelli condivisi la prova non cambia il modello, per non prendere niente in prestito: interferenze, parametri persi e collegamenti si vedono dopo la sostituzione, che resta annullabile;
 - al massimo 500 elementi per volta.
+
+## Cambiare un parametro su molti elementi
+
+L'assistente può scrivere lo stesso valore su un parametro di molti elementi insieme: per esempio **Posa = interrata** su tutti i tubi protettivi di un tratto, o tutti quelli di un tipo su un livello. Prima prova: quanti cambiano, quanti hanno già quel valore, quali non hanno il parametro o non lo lasciano scrivere, e alcuni valori di adesso. Poi chiede la conferma nella finestra di Revit e scrive tutto in un'unica modifica annullabile. Il valore lo decidi tu. I parametri del tipo non vengono toccati: cambierebbero tutti gli elementi di quel tipo.
+
+## Nomi dei parametri dello studio
+
+Alcune funzioni cercano un parametro per nome: le regole base sulla posa (tubi in traccia o incassati), le reti interrate (che parametro distingue una rete dall'altra), la resistenza al fuoco di pareti e solai, i parametri che uno scavallo copia sui nuovi raccordi. Di partenza i nomi sono **Impianto** e **Posa**, la resistenza al fuoco è quella standard di Revit e i parametri dello scavallo sono quelli della tabella sopra, riconosciuti dalle parole del nome.
+
+Se nello studio si chiamano diversamente, si chiede a Claude di **impostare i nomi dei parametri dello studio**: li conferma chi sta in Revit e valgono per tutti i modelli di quel computer (il file è `%APPDATA%\Clash-MCP\nomi-parametri.json` e si può copiare sugli altri computer).
+
+## Segnalare un problema
+
+Quando qualcosa non va, basta dirlo a Claude o usare il comando pronto **Segnala un problema**: prepara un testo da incollare nella chat dei colleghi, con versione, modello, cosa si stava facendo, cosa ci si aspettava, cosa è successo, gli ID coinvolti, l'operazione chiesta e le ultime righe del diario. Viene salvato anche come file nella cartella `clash-export` accanto al registro. Il testo contiene il nome del modello: va guardato prima di mandarlo.
 
 ## Spazi di rispetto
 
@@ -275,6 +299,10 @@ L'assistente indica il tratto rettilineo, l'ostacolo, di quanto scostarsi, l'ang
 - il tratto viene accorciato fino all'inizio dello scavallo;
 - vengono creati **4 tratti rettilinei** (rampa, tratto scostato, rampa, resto del tratto) e **4 raccordi**;
 - quello che era collegato in fondo al tratto resta collegato.
+
+**Scostamento e direzione trovati da soli.** Invece di dire di quanto salire, si può dire solo da che parte passare (sopra, sotto, a destra, a sinistra) e **quanto tenersi dall'ostacolo**, che dai tu: lo scostamento minimo viene calcolato dall'ingombro dell'ostacolo, dalla misura della passerella o del tubo e dai suoi raccordi. Con "dove tocca meno" vengono provate tutte e quattro le direzioni e viene scelta quella che supera l'ostacolo toccando meno cose, e a parità la più bassa; l'assistente dice quale ha scelto e perché.
+
+**Più ostacoli vicini.** Due travi di fila, o una trave e un canale vicini, si superano con un solo scavallo che li comprende tutti, invece di due scavalli attaccati.
 
 **Resta sempre unito.** Prima di disegnare lo scavallo vengono misurati i raccordi veri di quel tipo e di quella misura, per quella piega. Se lo scostamento richiesto è troppo piccolo perché tra le due curve di ogni rampa resti un tratto dritto (almeno 50 mm), viene alzato al minimo che serve, arrotondato ai 10 mm, e la prova lo dice. Lo stesso per il tratto scostato, se le sue due curve non ci stanno. Dopo la costruzione si controlla che tutti i tratti ci siano e che ogni raccordo sia collegato dalle due parti: se no, non cambia niente.
 

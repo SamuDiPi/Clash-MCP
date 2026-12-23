@@ -22,6 +22,29 @@ public sealed class BypassRequest
     public double AngleDeg { get; set; }
     /// <summary>The saved limits for buried networks: with them the depth of the raised part is measured.</summary>
     public BuriedSettings? Buried { get; set; }
+    /// <summary>Other obstacles in the same stretch: one jump gets past all of them.</summary>
+    public List<ElementRef> MoreObstacles { get; set; } = new();
+    /// <summary>Instead of an offset: over, under, left or right; the offset is then worked out from the obstacles.</summary>
+    public string? Direction { get; set; }
+    /// <summary>With a direction: the distance to keep between the piece and the obstacles. Given by the user.</summary>
+    public double? ClearanceMm { get; set; }
+
+    public BypassRequest Toward(string direction)
+    {
+        var copy = (BypassRequest)MemberwiseClone();
+        copy.Direction = direction;
+        return copy;
+    }
+}
+
+/// <summary>One of the directions tried when the jump is asked with direction auto.</summary>
+public sealed class BypassChoice
+{
+    public string Direction { get; set; } = "";
+    public double? RiseMm { get; set; }
+    public int? Hits { get; set; }
+    public bool? ObstacleCleared { get; set; }
+    public string? Error { get; set; }
 }
 
 /// <summary>What the model source worked out for a jump, before anything is built.</summary>
@@ -29,6 +52,8 @@ public sealed class BypassPlan
 {
     /// <summary>"cableTray", "conduit", "pipe" or "duct".</summary>
     public string Kind { get; set; } = "";
+    /// <summary>The direction the jump goes, when it was asked by direction.</summary>
+    public string? Direction { get; set; }
     /// <summary>The length of the line the jump is made in: the piece, and those in line with it that were taken in.</summary>
     public double LengthMm { get; set; }
     public double RiseMm { get; set; }
@@ -88,7 +113,13 @@ public sealed class BypassOutcome
 {
     public long Id { get; set; }
     public long Obstacle { get; set; }
+    public List<ElementRef>? MoreObstacles { get; set; }
     public string Kind { get; set; } = "";
+    /// <summary>Set when the jump was asked by direction: where it goes, and the distance kept from the obstacles.</summary>
+    public string? Direction { get; set; }
+    public double? ClearanceMm { get; set; }
+    /// <summary>With direction auto: every direction tried, the chosen one first.</summary>
+    public List<BypassChoice>? Alternatives { get; set; }
     public double LengthMm { get; set; }
     public double RiseMm { get; set; }
     /// <summary>Set when the offset asked for was too small for the fittings and was raised to MinRiseMm.</summary>
@@ -100,7 +131,7 @@ public sealed class BypassOutcome
     public double TopLengthMm { get; set; }
     public double MarginMm { get; set; }
     public double AngleDeg { get; set; }
-    /// <summary>True when the new straight pieces do not touch the obstacle.</summary>
+    /// <summary>True when the new straight pieces touch none of the obstacles.</summary>
     public bool ObstacleCleared { get; set; }
     /// <summary>What the new straight pieces would touch. The fittings are not part of the trial.</summary>
     public List<ElementInfo> Hits { get; set; } = new();
@@ -147,13 +178,24 @@ public static class KeptParameters
         : kind == "cableTray" ? Tray
         : Enumerable.Empty<(string, string[])>();
 
+    /// <summary>The list the studio gave for this kind of piece, if any.</summary>
+    static List<string>? Listed(string kind, StudioNames? names) =>
+        kind == "cableTray" ? names?.TrayParameters : kind == "conduit" ? names?.ConduitParameters : null;
+
     /// <summary>The names to keep, the workset first.</summary>
-    public static List<string> Names(string kind) => new[] { "Workset" }.Concat(For(kind).Select(t => t.Name)).ToList();
+    public static List<string> Names(string kind, StudioNames? names = null) =>
+        new[] { "Workset" }.Concat(Listed(kind, names) ?? For(kind).Select(t => t.Name)).ToList();
 
     /// <summary>The name to keep that this parameter stands for, or null when it is not one to keep.</summary>
-    public static string? Find(string kind, string parameterName)
+    public static string? Find(string kind, string parameterName, StudioNames? names = null)
     {
         string[] words = Words(parameterName);
+        if (Listed(kind, names) is List<string> listed)
+        {
+            // The names the studio gave: the whole name must match, whatever the capitals and the accents.
+            string plain = string.Join(' ', words);
+            return listed.FirstOrDefault(n => string.Join(' ', Words(n)) == plain);
+        }
         foreach ((string name, string[] starts) in For(kind))
             if (words.Any(w => starts.Any(s => s.EndsWith('.') ? w == s.TrimEnd('.') : w.StartsWith(s, StringComparison.Ordinal)))) return name;
         return null;

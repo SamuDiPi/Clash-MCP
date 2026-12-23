@@ -37,10 +37,16 @@ public static class Capabilities
 
         new("Soluzioni", "Propone come risolvere un gruppo di interferenze e prova lo spostamento prima di farlo. Sposta insieme quello che sta insieme: raccordi, T, scatole e tubi fissati sulla passerella, mantenendo le pendenze.",
             "Proponi una soluzione per il gruppo più grande.", "Proponi una soluzione per un gruppo"),
-        new("Soluzioni", "Fa uno scavallo dell'ostacolo con passerelle, tubi protettivi, tubazioni e canali, anche su più tratti in fila. I nuovi pezzi prendono workset e parametri del tratto a cui si agganciano.",
-            "Prova a scavalcare la trave con la passerella."),
+        new("Soluzioni", "Fa uno scavallo dell'ostacolo con passerelle, tubi protettivi, tubazioni e canali, anche su più tratti in fila e oltre più ostacoli vicini. Trova da solo lo scostamento minimo e, se vuoi, la direzione migliore; la distanza dall'ostacolo la dai tu. I nuovi pezzi prendono workset e parametri del tratto a cui si agganciano.",
+            "Scavalca le due travi con la passerella, tenendoti a 100 mm, dove tocca meno."),
         new("Modifiche", "Sostituisce elementi con un altro tipo della stessa categoria, per esempio pozzetti, scatole, lampade o passerelle, uno per uno o tutti quelli di un tipo su un livello, mantenendo workset e parametri. Cambia anche la misura di passerelle, tubi protettivi, tubazioni e canali. Prima prova, poi chiede la conferma in Revit.",
             "Sostituisci i pozzetti 40x40 del piano interrato con quelli 60x60.", "Sostituisci elementi"),
+        new("Modifiche", "Scrive lo stesso valore su un parametro di molti elementi insieme, per esempio la posa su tutti i tubi di un tratto, dopo una prova e la conferma in Revit.",
+            "Metti Posa = interrata a tutti i tubi protettivi di questo tratto."),
+        new("Impostazioni", "Usa i nomi dei parametri dello studio (impianto, posa, resistenza al fuoco, parametri da copiare negli scavalli) per regole, reti interrate e scavalli.",
+            "Imposta i nomi dei parametri dello studio."),
+        new("Aiuto", "Prepara la segnalazione di un problema da incollare in chat, con versione, modello, ID e ultime righe del diario.",
+            "Lo scavallo è venuto staccato: prepara la segnalazione.", "Segnala un problema"),
         new("Soluzioni", "Nei modelli condivisi controlla chi tiene gli elementi e li prende in prestito a tuo nome solo quando confermi.",
             "Posso spostare questi elementi o li tiene qualcun altro?"),
 

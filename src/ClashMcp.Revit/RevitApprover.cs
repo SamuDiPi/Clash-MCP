@@ -112,7 +112,15 @@ public sealed class RevitApprover : IApprover
         text.AppendLine(o.Pieces is { Count: > 1 } line
             ? $"{what}: {o.Id}, con altri {line.Count - 1} tratti in fila ({string.Join(", ", line)}), {o.LengthMm:0} mm in tutto"
             : $"{what}: {o.Id}, lungo {o.LengthMm:0} mm");
-        text.AppendLine($"Ostacolo: {o.Obstacle}");
+        text.AppendLine(o.MoreObstacles is { Count: > 0 } more
+            ? $"Ostacoli: {o.Obstacle}, {string.Join(", ", more.Select(m => m.Id))} (uno scavallo solo per tutti)"
+            : $"Ostacolo: {o.Obstacle}");
+        if (o.Direction is string dir)
+            text.AppendLine($"Passa {DirectionName(dir)} a {o.ClearanceMm:0} mm dagli ostacoli: lo scostamento è calcolato dal programma.");
+        if (o.Alternatives is { Count: > 1 } tried)
+            text.AppendLine("Direzioni provate: " + string.Join("; ", tried.Select(a => a.Error is null
+                ? $"{DirectionName(a.Direction)} {a.RiseMm:0} mm, {(a.ObstacleCleared == true ? "supera" : "non supera")}, tocca {a.Hits}"
+                : $"{DirectionName(a.Direction)} non possibile")));
         text.AppendLine();
         text.AppendLine($"Lascia il suo asse a {o.LeavesAtMm:0} mm dall'inizio e ci torna a {o.ReturnsAtMm:0} mm.");
         text.AppendLine($"Scostamento: {o.RiseMm:0} mm, rampe a {o.AngleDeg:0}°, tratto scostato lungo {o.TopLengthMm:0} mm ({o.MarginMm:0} mm prima e dopo l'ostacolo).");
@@ -160,13 +168,51 @@ public sealed class RevitApprover : IApprover
         return Ask("Creare questo scavallo?", text.ToString(), "Crea", "Non creare");
     }
 
+    static string DirectionName(string d) => d switch { "over" => "sopra", "under" => "sotto", "left" => "a sinistra", "right" => "a destra", _ => d };
+
+    public Decision ConfirmParameter(ParameterOutcome o)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"Parametro: {o.Name}");
+        text.AppendLine($"Nuovo valore: {o.Value}");
+        text.AppendLine();
+        text.AppendLine($"Cambiano {o.Plan.ToChange.Count} elementi: {string.Join(", ", o.Plan.ToChange.Take(20))}{(o.Plan.ToChange.Count > 20 ? $" e altri {o.Plan.ToChange.Count - 20}" : "")}");
+        foreach (string before in o.Plan.Before.Take(6)) text.AppendLine($"  ora {before}");
+        if (o.Plan.Already.Count > 0) text.AppendLine($"Hanno già quel valore: {o.Plan.Already.Count}");
+        if (o.Plan.Missing.Count > 0) text.AppendLine($"Non hanno il parametro: {o.Plan.Missing.Count}");
+        if (o.Plan.ReadOnly.Count > 0) text.AppendLine($"Non lo lasciano scrivere: {o.Plan.ReadOnly.Count}");
+        if (o.Plan.OnType.Count > 0) text.AppendLine($"Lo hanno nel tipo, e non vengono toccati: {o.Plan.OnType.Count}");
+        if (o.Edit is { Shared: true })
+            text.AppendLine("Gli elementi vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
+        text.AppendLine();
+        text.AppendLine("Il cambio si può annullare con Annulla di Revit, in un solo passo.");
+        return Ask("Scrivere questo valore?", text.ToString(), "Scrivi", "Non scrivere");
+    }
+
+    public Decision ConfirmParameterNames(StudioNames n)
+    {
+        var text = new StringBuilder();
+        text.AppendLine("Nomi dei parametri dello studio, per tutti i modelli di questo computer:");
+        text.AppendLine();
+        text.AppendLine($"Impianto o rete: {n.System}");
+        text.AppendLine($"Posa: {n.Laying}");
+        text.AppendLine($"Resistenza al fuoco: {n.FireRating ?? "quella standard di Revit"}");
+        text.AppendLine($"Da copiare sui raccordi delle passerelle: {(n.TrayParameters is null ? "elenco di partenza" : string.Join(", ", n.TrayParameters))}");
+        text.AppendLine($"Da copiare sui raccordi dei tubi protettivi: {(n.ConduitParameters is null ? "elenco di partenza" : string.Join(", ", n.ConduitParameters))}");
+        text.AppendLine();
+        text.AppendLine("Le regole base sulla posa applicate da ora in poi useranno il nuovo nome; quelle già approvate restano come sono.");
+        return Ask("Salvare questi nomi?", text.ToString(), "Salva", "Non salvare");
+    }
+
     public Decision ConfirmReplace(ReplaceOutcome o)
     {
         var text = new StringBuilder();
         text.AppendLine($"Elementi da cambiare: {o.Count} ({o.Category})");
         text.AppendLine("ID: " + string.Join(", ", o.Elements.Take(20)) + (o.Elements.Count > 20 ? $" e altri {o.Elements.Count - 20}" : ""));
         foreach ((string type, int count) in o.FromTypes.Take(6)) text.AppendLine($"  ora: {type} ({count})");
-        if (o.ToType is TypeInfo to) text.AppendLine($"Nuovo tipo: {to.Label()}");
+        if (o.ToType is TypeInfo to) text.AppendLine($"Nuovo tipo: {to.Label()}{(o.NewFamily ? $" (categoria {to.Category})" : "")}");
+        if (o.NewFamily)
+            text.AppendLine("È di un'altra categoria: ogni elemento viene ELIMINATO e al suo posto ne viene posato uno nuovo, nello stesso punto e con la stessa rotazione. Gli elementi nuovi avranno ID nuovi.");
         if (o.DiameterMm is double d) text.AppendLine($"Nuovo diametro: {d:0} mm");
         if (o.WidthMm is double w) text.AppendLine($"Nuova larghezza: {w:0} mm");
         if (o.HeightMm is double h) text.AppendLine($"Nuova altezza: {h:0} mm");
@@ -184,6 +230,8 @@ public sealed class RevitApprover : IApprover
                 text.AppendLine($"ATTENZIONE: il nuovo tipo non ha {lost.Count} parametri compilati, che si perdono:");
                 foreach (string p in lost.Take(8)) text.AppendLine($"  • {p}");
             }
+            if (o.Reconnect is { Count: > 0 } again)
+                text.AppendLine($"Da ricollegare a mano: {string.Join(", ", again.Take(12))}");
             if (o.Disconnected is { Count: > 0 } off)
                 text.AppendLine($"ATTENZIONE: si staccano i collegamenti di {off.Count} elementi: {string.Join(", ", off.Take(12))}");
         }

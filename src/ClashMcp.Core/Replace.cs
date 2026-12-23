@@ -41,6 +41,10 @@ public sealed class ReplacePlan
     /// <summary>The types the elements have now, with how many of each.</summary>
     public Dictionary<string, int> FromTypes { get; set; } = new();
     public TypeInfo? ToType { get; set; }
+    /// <summary>True when the new type is of another category: each element is deleted and a new one placed where it was.</summary>
+    public bool NewFamily { get; set; }
+    /// <summary>Elements that were joined to the old ones and could not be joined to the new ones: to join by hand.</summary>
+    public List<long> Reconnect { get; set; } = new();
     /// <summary>Fittings joined to the straight pieces: their size follows the new one.</summary>
     public List<long> Fittings { get; set; } = new();
     /// <summary>Existing elements the change touches: the elements and the fittings.</summary>
@@ -65,6 +69,9 @@ public sealed class ReplaceResult
     public List<string> Restored { get; set; } = new();
     public List<string> Lost { get; set; } = new();
     public List<long> Disconnected { get; set; } = new();
+    /// <summary>With another category: "old id → new id" for each element placed again.</summary>
+    public List<string> NewIds { get; set; } = new();
+    public List<long> Reconnect { get; set; } = new();
 }
 
 /// <summary>What a change of type or size would do, and what it did when it was applied.</summary>
@@ -75,6 +82,8 @@ public sealed class ReplaceOutcome
     public string Category { get; set; } = "";
     public Dictionary<string, int> FromTypes { get; set; } = new();
     public TypeInfo? ToType { get; set; }
+    public bool NewFamily { get; set; }
+    public List<long>? Reconnect { get; set; }
     public double? WidthMm { get; set; }
     public double? HeightMm { get; set; }
     public double? DiameterMm { get; set; }

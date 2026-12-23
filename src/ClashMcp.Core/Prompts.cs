@@ -37,6 +37,7 @@ public static class Prompts
     {
         ["riunione-di-coordinamento.dal"] = "l'ultima sessione di lavoro",
         ["sostituisci-elementi.cosa"] = "alcuni elementi del modello",
+        ["segnala-un-problema.cosa"] = "te lo descrivo",
         ["togli-i-falsi-clash.categorie"] = "le categorie dove di solito si trovano: rivelatori e dispositivi antincendio, apparecchi di illuminazione, dispositivi elettrici, attrezzature",
     };
 
@@ -141,6 +142,14 @@ public static class Prompts
             " 3) Prova la sostituzione, contro un test se ce n'è uno adatto, e dimmi quanti elementi cambiano, quali interferenze spariscono o compaiono, quali parametri si perdono e quali collegamenti si staccano." +
             " 4) Se sono d'accordo, falla: la confermo io nella finestra del programma. Poi dimmi cosa è cambiato e cosa resta da sistemare a mano.",
             new PromptArgument("cosa", "Cosa sostituire, per esempio i pozzetti del piazzale.")),
+
+        new("segnala-un-problema", "Segnala un problema",
+            "Prepara il testo da incollare in chat per chi segue lo strumento, con versione, modello, ID e ultime righe del diario.",
+            "Qualcosa non è andato come doveva: undefined." + Ground +
+            " 1) Se non è chiaro, chiedimi in poche domande cosa stavo facendo, cosa mi aspettavo e cosa è successo, e gli ID degli elementi." +
+            " 2) Prepara la segnalazione con l'operazione che era stata chiesta, se la conosci." +
+            " 3) Mostrami il testo pronto da incollare e dimmi dove è salvato il file. Ricordami di dargli un'occhiata prima di mandarlo.",
+            new PromptArgument("cosa", "Cosa non è andato, per esempio lo scavallo è venuto staccato.")),
 
         new("controllo-interrati", "Controlla le reti interrate",
             "Controlla distanze tra reti, profondità di posa, pendenze e tratte tra pozzetti dei tubi interrati.",
