@@ -169,6 +169,10 @@ sealed class FakeSource : IModelSource
         return new UndoResult { Restored = undo.Needed().Take(1).ToList(), Removed = undo.Kind == "bypass" ? undo.Remove!.ToList() : new() };
     }
 
+    public List<string> ListViews(string prefix) => Views.Keys.Where(k => k.StartsWith(prefix, StringComparison.Ordinal)).ToList();
+
+    public List<string> DeleteViews(IReadOnlyList<string> names) => names.Where(n => n != "Clash-MCP" && Views.Remove(n)).ToList();
+
     public ColorResult ColorView(IReadOnlyList<ElementColor> colors, IReadOnlyList<ElementRef> previous)
     {
         ColorCalls++;
@@ -216,6 +220,7 @@ sealed class FakeApprover : IApprover
     public Decision ConfirmParameterNames(StudioNames names) { Asked++; return Answer; }
     public UndoOutcome? LastUndo;
     public Decision ConfirmUndo(UndoOutcome outcome) { Asked++; LastUndo = outcome; return Answer; }
+    public Decision ConfirmDeleteViews(IReadOnlyList<string> names) { Asked++; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public int LastRulesAsked;

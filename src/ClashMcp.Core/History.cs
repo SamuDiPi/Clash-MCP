@@ -143,6 +143,7 @@ public static class HistoryText
         "replace" => "Sostituzione",
         "parameter" => "Parametro",
         "undo" => "Annullamento",
+        "views" => "Viste",
         _ => kind,
     };
 

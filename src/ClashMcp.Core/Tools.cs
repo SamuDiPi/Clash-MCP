@@ -89,6 +89,10 @@ public static class Tools
         ["color_view"] = ("Colora la vista delle interferenze", ToolKind.Write),
         ["save_group_views"] = ("Salva una vista per gruppo", ToolKind.Write),
         ["list_history"] = ("Storico delle modifiche", ToolKind.Read),
+        ["list_sessions"] = ("Revit aperti", ToolKind.Read),
+        ["choose_session"] = ("Scegli il Revit su cui lavorare", ToolKind.Write),
+        ["list_old_views"] = ("Viste dei gruppi risolti", ToolKind.Read),
+        ["delete_old_views"] = ("Cancella le viste dei gruppi risolti", ToolKind.Destructive),
         ["try_undo"] = ("Prova ad annullare l'ultima modifica", ToolKind.Read),
         ["apply_undo"] = ("Annulla l'ultima modifica", ToolKind.Destructive),
     };
@@ -597,6 +601,30 @@ public static class Tools
                     };
                 }),
 
+            new("list_sessions",
+                "The Revit sessions open on this computer with Clash-MCP, each with its number, the model it has open and whether requests go to it. With one open, every request goes to it; with more, the user must say which, then call choose_session.",
+                Schema(Props()),
+                (s, a) => Sessions.List().Select((x, i) => new { number = i + 1, model = x.Model, revit = x.Revit, user = x.User, started = x.Started }).ToList()),
+
+            new("choose_session",
+                "Chooses the Revit that receives the requests from now on, when several are open: by its number in list_sessions or by the name of its model. Only when the user said which.",
+                Schema(Props(("which", Str("The number in list_sessions, or the name (or part of it) of the model."))), "which"),
+                (s, a) => throw new InvalidOperationException("This is answered by the connector, not by Revit: update Clash-MCP if you see this.")),
+
+            new("list_old_views",
+                "The 3D views saved for groups (named 'Clash-MCP - ...') whose group has no open clash any more, so they can go. Nothing changes.",
+                Schema(Props()),
+                (s, a) => new { views = s.OldViews(), note = "Only views whose name starts with 'Clash-MCP - ' are considered; the view Clash-MCP of the register and views renamed by hand are never touched." }),
+
+            new("delete_old_views",
+                "Deletes the 3D views of groups that have no open clash any more, after the person at the model agrees in the Revit dialog. Without names, all those of list_old_views; with names, only those of them. The view open on screen is not deleted.",
+                Schema(Props(("names", StrList("Names of the views to delete, from list_old_views. Default: all of them.")))),
+                (s, a) =>
+                {
+                    (List<string> asked, string decision, List<string> deleted) = s.DeleteOldViews(a.List("names"));
+                    return new { asked, userDecision = decision, deleted, kept = asked.Except(deleted).ToList() };
+                }),
+
             new("list_history",
                 "The changes made to the model through the register, the newest first: number, kind (move, bypass, replace, parameter, undo), what was done, who and when, the ids changed, made and deleted, whether it was undone and whether it can be. Changes made by hand in Revit are not in it.",
                 Schema(Props(
@@ -614,13 +642,13 @@ public static class Tools
                            }).ToList()),
 
             new("try_undo",
-                "What undoing the last change made through the register would do: which change it is, whether its elements are still there, what to look at. Nothing changes. Only the last change not yet undone can be undone; to go back further, undo one at a time.",
-                Schema(Props(("number", Num("The number of the change, from list_history, to be sure it is the last one. Optional.")))),
+                "What undoing a change made through the register would do: which change it is, whether its elements are still there, what to look at. Nothing changes. Without a number, the last change not yet undone. With a number, an older change can be undone too, as long as no later change still in place touched the same elements: otherwise the answer names those changes.",
+                Schema(Props(("number", Num("The number of the change, from list_history. Default: the last one.")))),
                 (s, a) => UndoShape(s.TryUndo(a.Number("number") is double n ? (int)n : null))),
 
             new("apply_undo",
-                "Undoes the last change made through the register, after the person at the model agrees in the Revit dialog: a move goes back, a jump becomes a straight piece again, a replaced element gets its old type and size, a parameter its old value. The undo is written in the history. Only the last change can be undone. Tell the user what was undone and what to check.",
-                Schema(Props(("number", Num("The number of the change, from list_history or try_undo. Optional, to be sure it is the last one.")))),
+                "Undoes a change made through the register, after the person at the model agrees in the Revit dialog: a move goes back, a jump becomes a straight piece again, a replaced element gets its old type and size, a parameter its old value. The undo is written in the history. Without a number, the last change; with a number, an older one, if no later change still in place touched the same elements. Tell the user what was undone and what to check.",
+                Schema(Props(("number", Num("The number of the change, from list_history or try_undo. Default: the last one.")))),
                 (s, a) => UndoShape(s.ApplyUndo(a.Number("number") is double n ? (int)n : null))),
 
             new("save_group_views",

@@ -535,9 +535,9 @@ public class ConnectorTests
         Assert.Equal(3, service.ListHistory(element: 1).Count);
         Assert.Single(service.ListHistory(element: 912));
 
-        // Only the last one, and only after the yes in Revit.
+        // The jump cannot go back while the parameter written after it holds the same element; the last one asks the yes in Revit.
         int asked = approver.Asked;
-        Assert.Contains("number 3", service.TryUndo(2).Refused);
+        Assert.Contains("Changes 3", service.TryUndo(2).Refused);
         UndoOutcome tried = service.TryUndo();
         Assert.Equal((3, (string?)null), (tried.Change!.Number, tried.Refused));
         Assert.Empty(source.Undone);
@@ -576,6 +576,133 @@ public class ConnectorTests
         // The history is kept with the register.
         Assert.Contains("\"history\"", File.ReadAllText(source.StorePath));
         Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void An_older_change_can_be_undone_when_nothing_after_it_touched_the_same_elements()
+    {
+        var (service, source, approver) = Service();
+        source.Next = new() { Raw(El(1, "Pipes"), El(10, "Structural Framing")) };
+        service.RunTest("pipes-beams", 10);
+        var pipe = new[] { new ElementRef("", 1) };
+
+        service.ApplyMove("pipes-beams", pipe, 0, 0, 100);                                                   // 1: element 1
+        source.Param = new ParameterPlan { ToChange = { 5, 6 }, Kind = "String" };
+        service.ApplySetParameter(new SetParameterRequest { Ids = { 5, 6 }, Name = "Posa", Value = "a vista" }); // 2: elements 5 and 6
+        service.ApplyMove("pipes-beams", pipe, 0, 0, 50);                                                    // 3: element 1 again
+
+        // The parameter touched other elements: it can go back, though it is not the last change.
+        Assert.Null(service.TryUndo(2).Refused);
+        Assert.True(service.ApplyUndo(2).Applied);
+        Assert.Equal("parameter", source.Undone.Single().Kind);
+        Assert.Contains("already undone", service.TryUndo(2).Refused);
+
+        // The first move cannot, while the third holds the same element.
+        UndoOutcome blocked = service.TryUndo(1);
+        Assert.Contains("Changes 3", blocked.Refused);
+        Assert.Contains("1", blocked.Refused);
+        Assert.Single(source.Undone);
+
+        // Once the third is undone, the first can go.
+        Assert.True(service.ApplyUndo().Applied);
+        Assert.Equal(-50, source.Undone[^1].DzMm);
+        Assert.True(service.ApplyUndo(1).Applied);
+        Assert.Equal(-100, source.Undone[^1].DzMm);
+
+        Assert.Contains("no change number 99", service.TryUndo(99).Refused);
+        Assert.Contains("itself an undo", service.TryUndo(service.ListHistory()[0].Number).Refused);
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void Views_of_solved_groups_are_listed_and_deleted_only_after_the_yes()
+    {
+        var (service, source, approver) = Service();
+        source.Next = new() { Raw(El(1, "Pipes"), El(10, "Structural Framing")) };
+        service.RunTest("pipes-beams", 10);
+        service.RequestRuleApproval(service.ProposeRule(Rule(Severity.Major, If("category", "eq", "Pipes")), "assistant").Rule.Id);
+        string live = service.SaveGroupViews(null, 15).Single().View.Name;
+        source.Views["Clash-MCP - Tubazioni vecchie (77)"] = new();
+        source.Views["Clash-MCP"] = new();
+        source.Views["Pianta piano terra"] = new();
+
+        // The view of a group still open stays; the register view and the others are never considered.
+        Assert.Equal(new[] { "Clash-MCP - Tubazioni vecchie (77)" }, service.OldViews());
+
+        // Solved: its view becomes old too.
+        source.Next = new();
+        service.RunTest("pipes-beams", 10);
+        Assert.Contains(live, service.OldViews());
+        Assert.Equal(2, service.OldViews().Count);
+
+        Assert.Throws<ArgumentException>(() => service.DeleteOldViews(new[] { "Pianta piano terra" }));
+        approver.Answer = Decision.Rejected;
+        Assert.Empty(service.DeleteOldViews(null).Deleted);
+        Assert.Equal(4, source.Views.Count);
+        approver.Answer = Decision.Approved;
+        (List<string> asked, _, List<string> deleted) = service.DeleteOldViews(new[] { live });
+        Assert.Equal(new[] { live }, deleted);
+        Assert.Single(asked);
+        Assert.Equal("views", service.ListHistory()[0].Kind);
+        Assert.Null(service.ListHistory()[0].Undo);
+        Assert.Equal(new[] { "Clash-MCP - Tubazioni vecchie (77)" }, service.OldViews());
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
+    public void With_two_revit_open_the_user_chooses_which_one_answers()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "clash-mcp-tests", Guid.NewGuid().ToString("N"));
+        string before = Sessions.Dir;
+        Func<int, bool> alive = Sessions.Alive;
+        try
+        {
+            Sessions.Dir = dir;
+            Sessions.Alive = pid => pid != 666;
+            var sent = new List<string>();
+            var router = new SessionRouter((pipe, tool, args, progress) => { sent.Add(pipe); return new ToolAnswer("{}"); });
+            JsonElement none = default;
+            JsonElement Which(string w) => System.Text.Json.JsonDocument.Parse("{\"which\":\"" + w + "\"}").RootElement;
+
+            Assert.Throws<PipeException>(() => router.Call("model_info", none, null));
+            Assert.Contains("No Revit", router.Call("list_sessions", none, null).Json);
+
+            Sessions.Write(new SessionInfo { Pid = 100, Pipe = Sessions.PipeOf(100), Revit = "2025", Model = "Ospedale_MEP", Started = new DateTime(2026, 12, 23, 8, 0, 0, DateTimeKind.Utc) });
+            router.Call("model_info", none, null);
+            Assert.Equal("clash-mcp-100", sent.Single());
+
+            // A second Revit: nothing goes until the user says which.
+            Sessions.Write(new SessionInfo { Pid = 200, Pipe = Sessions.PipeOf(200), Revit = "2026", Model = "Scuola_ELE", Started = new DateTime(2026, 12, 23, 9, 0, 0, DateTimeKind.Utc) });
+            PipeException two = Assert.Throws<PipeException>(() => router.Call("model_info", none, null));
+            Assert.Contains("1) Ospedale_MEP", two.Message);
+            Assert.Contains("2) Scuola_ELE", two.Message);
+            Assert.Contains("choose_session", two.Message);
+            Assert.Single(sent);
+
+            Assert.Contains("Scuola_ELE", router.Call("choose_session", Which("scuola"), null).Json);
+            router.Call("model_info", none, null);
+            Assert.Equal("clash-mcp-200", sent[^1]);
+            router.Call("choose_session", Which("1"), null);
+            router.Call("model_info", none, null);
+            Assert.Equal("clash-mcp-100", sent[^1]);
+            Assert.Throws<ArgumentException>(() => router.Call("choose_session", Which("caserma"), null));
+
+            // A Revit that stopped without closing leaves its file: it is cleared and not offered.
+            Sessions.Write(new SessionInfo { Pid = 666, Pipe = Sessions.PipeOf(666), Model = "Vecchio" });
+            Assert.Equal(2, Sessions.List().Count);
+            Assert.False(File.Exists(Path.Combine(dir, "666.json")));
+
+            // The chosen one closes: with one left, requests go to it.
+            Sessions.Remove(100);
+            router.Call("model_info", none, null);
+            Assert.Equal("clash-mcp-200", sent[^1]);
+        }
+        finally
+        {
+            Sessions.Dir = before;
+            Sessions.Alive = alive;
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
     }
 
     [Fact]

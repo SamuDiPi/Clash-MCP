@@ -1837,6 +1837,32 @@ public sealed class RevitModelSource : IModelSource
         return result;
     }
 
+    public List<string> ListViews(string prefix) => _bridge.Run(app =>
+        new FilteredElementCollector(ActiveDoc(app)).OfClass(typeof(View3D)).Cast<View3D>()
+            .Where(v => !v.IsTemplate && v.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(v => v.Name).ToList());
+
+    public List<string> DeleteViews(IReadOnlyList<string> names) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        var wanted = new HashSet<string>(names, StringComparer.Ordinal);
+        List<View3D> views = new FilteredElementCollector(doc).OfClass(typeof(View3D)).Cast<View3D>()
+            .Where(v => !v.IsTemplate && wanted.Contains(v.Name) && v.Name != ViewName && v.Id.Value != doc.ActiveView?.Id.Value).ToList();
+        if (views.Count == 0) return new List<string>();
+        Borrow(doc, views.Select(v => v.Id).ToList(), "la cancellazione delle viste");
+        var deleted = new List<string>();
+        using var transaction = new Transaction(doc, "Clash-MCP: viste dei gruppi risolti");
+        transaction.Start();
+        foreach (View3D v in views)
+        {
+            string name = v.Name;
+            try { doc.Delete(v.Id); deleted.Add(name); }
+            catch (Autodesk.Revit.Exceptions.ApplicationException e) { Log.Error($"cancellazione della vista '{name}'", e); }
+        }
+        transaction.Commit();
+        Log.Write($"viste dei gruppi risolti: {deleted.Count} cancellate");
+        return deleted;
+    });
+
     public UndoCheck CheckUndo(UndoData undo) => _bridge.Run(app => CheckUndoIn(ActiveDoc(app), undo));
 
     public UndoResult Undo(UndoData undo) => _bridge.Run(app =>

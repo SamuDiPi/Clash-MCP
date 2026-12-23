@@ -22,9 +22,15 @@ public static class Program
             output.WriteLine(Manifest.Build().ToJsonString(new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
             return 0;
         }
-        string pipeName = Environment.GetEnvironmentVariable("CLASH_MCP_PIPE") ?? Pipe.DefaultName;
         using var input = new StreamReader(Console.OpenStandardInput(), utf8);
-        new McpServer((tool, arguments, progress) => Pipe.Call(pipeName, tool, arguments, progress)).Run(input, output);
+        // A fixed channel is for tests; otherwise each Revit has its own, and the router picks one.
+        if (Environment.GetEnvironmentVariable("CLASH_MCP_PIPE") is string pipeName)
+            new McpServer((tool, arguments, progress) => Pipe.Call(pipeName, tool, arguments, progress)).Run(input, output);
+        else
+        {
+            var router = new SessionRouter((pipe, tool, arguments, progress) => Pipe.Call(pipe, tool, arguments, progress));
+            new McpServer(router.Call).Run(input, output);
+        }
         return 0;
     }
 }
@@ -233,7 +239,9 @@ public sealed class McpServer
         "For a jump prefer direction (or auto) with clearanceMm asked to the user over an offset you pick. " +
         "Look up the studio's parameter names with get_parameter_names before using a parameter by name. " +
         "When the user says something went wrong, offer report_problem. " +
-        "Every change made through the connector goes in the history (list_history), with who, when and the ids. To undo, use try_undo then apply_undo: only the last change not yet undone can be undone, one at a time, after the yes in Revit; changes made by hand in Revit are not in the history. " +
+        "If a request says several Revit are open, ask the user which model, call choose_session, then repeat the request. " +
+        "Views of solved groups can be listed with list_old_views and deleted with delete_old_views after the yes in Revit. " +
+        "Every change made through the connector goes in the history (list_history), with who, when and the ids. To undo, use try_undo then apply_undo, after the yes in Revit: the last change, or an older one by its number when no later change still in place touched the same elements; changes made by hand in Revit are not in the history. " +
         "To write one value on many elements use try_set_parameter and apply_set_parameter. " +
         "To change elements into another type of the same category, or straight pieces into another size, use list_types, try_replace and apply_replace; the user picks the type and the size. " +
         "Buried networks are checked on distances, depth, slope and stretches between chambers with check_buried, after the user gave the limits: never propose those values yourself. " +

@@ -12,6 +12,7 @@ public sealed class App : IExternalApplication
     internal static ClashService? Service;
     internal static RevitBridge? Bridge;
     internal static string PipeName = Pipe.DefaultName;
+    static SessionInfo? _session;
     static CancellationTokenSource? _stop;
     static readonly ChangeTracker Tracker = new();
 
@@ -35,7 +36,16 @@ public sealed class App : IExternalApplication
     {
         Bridge = new RevitBridge();
         Service = new ClashService(new RevitModelSource(Bridge, Tracker), new RevitApprover(Bridge, Environment.UserName));
-        PipeName = Environment.GetEnvironmentVariable("CLASH_MCP_PIPE") ?? Pipe.DefaultName;
+        // Each Revit has its own channel, so that two of them open together do not answer for each other.
+        int pid = Environment.ProcessId;
+        PipeName = Environment.GetEnvironmentVariable("CLASH_MCP_PIPE") ?? Sessions.PipeOf(pid);
+        _session = new SessionInfo
+        {
+            Pid = pid, Pipe = PipeName, Revit = application.ControlledApplication.VersionNumber, User = Environment.UserName, Started = DateTime.UtcNow,
+        };
+        WriteSession(null);
+        application.ViewActivated += OnViewActivated;
+        application.ControlledApplication.DocumentClosed += OnDocumentClosed;
         application.ControlledApplication.DocumentChanged += Tracker.OnDocumentChanged;
         _stop = new CancellationTokenSource();
         ClashService service = Service;
@@ -62,8 +72,36 @@ public sealed class App : IExternalApplication
     public Result OnShutdown(UIControlledApplication application)
     {
         application.ControlledApplication.DocumentChanged -= Tracker.OnDocumentChanged;
+        application.ViewActivated -= OnViewActivated;
+        application.ControlledApplication.DocumentClosed -= OnDocumentClosed;
         _stop?.Cancel();
+        if (_session is not null) Sessions.Remove(_session.Pid);
         return Result.Succeeded;
+    }
+
+    /// <summary>Says in the file of this session which model is in front: the server shows it when several Revit are open.</summary>
+    static void WriteSession(string? model)
+    {
+        if (_session is null) return;
+        if (_session.Model == model && _session.Seen != default) return;
+        _session.Model = model;
+        try { Sessions.Write(_session); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("file della sessione", e);
+        }
+    }
+
+    static void OnViewActivated(object? sender, Autodesk.Revit.UI.Events.ViewActivatedEventArgs e)
+    {
+        Document? doc = e.Document;
+        WriteSession(doc is null || doc.IsFamilyDocument ? null : doc.Title);
+    }
+
+    static void OnDocumentClosed(object? sender, Autodesk.Revit.DB.Events.DocumentClosedEventArgs e)
+    {
+        // The model in front may now be another one, or none: the next view shown tells which.
+        WriteSession(null);
     }
 }
 

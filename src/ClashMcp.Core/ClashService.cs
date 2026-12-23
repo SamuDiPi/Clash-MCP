@@ -1348,26 +1348,52 @@ public sealed class ClashService
     /// <summary>The last change not yet undone: the only one that can be undone, so that undoing goes back step by step.</summary>
     ChangeRecord? LastUndoable() => _data.History.LastOrDefault(r => r.Kind != "undo" && !r.Undone);
 
-    /// <summary>What undoing the last change would do. Nothing changes in the model.</summary>
+    /// <summary>Every element a change touched, and those its undo needs.</summary>
+    static HashSet<long> ElementsOf(ChangeRecord r) =>
+        r.Changed.Concat(r.Created).Concat(r.Deleted).Concat(r.Undo?.Needed() ?? Array.Empty<long>()).ToHashSet();
+
+    /// <summary>
+    /// The changes made after the given one that are still in place: those undone, and their undos, cancel out.
+    /// </summary>
+    List<ChangeRecord> LaterInPlace(int number)
+    {
+        HashSet<int> undone = _data.History.Where(r => r.Number > number && r.Kind != "undo" && r.Undone).Select(r => r.Number).ToHashSet();
+        return _data.History.Where(r => r.Number > number && !undone.Contains(r.Number) && !(r.Kind == "undo" && r.UndoOf is int of && undone.Contains(of))).ToList();
+    }
+
+    /// <summary>What undoing a change would do: the last one, or the one with this number. Nothing changes in the model.</summary>
     public UndoOutcome TryUndo(int? number = null)
     {
         Sync();
         ChangeRecord? last;
-        lock (_lock) last = LastUndoable();
-        var outcome = new UndoOutcome { Change = last };
-        if (last is null) { outcome.Refused = "There is no change made through the register to undo."; return outcome; }
-        if (number is int n && n != last.Number)
+        List<ChangeRecord> later = new();
+        lock (_lock)
         {
-            outcome.Refused = $"Only the last change can be undone, and that is number {last.Number}: undo it first, then {n}.";
+            last = number is int wanted ? _data.History.FirstOrDefault(r => r.Number == wanted) : LastUndoable();
+            if (last is not null) later = LaterInPlace(last.Number);
+        }
+        var outcome = new UndoOutcome { Change = last };
+        if (last is null)
+        {
+            outcome.Refused = number is null ? "There is no change made through the register to undo." : $"There is no change number {number} in the history.";
             return outcome;
         }
+        if (last.Kind == "undo") { outcome.Refused = $"Change {last.Number} is itself an undo: to put it back, do the change again."; return outcome; }
+        if (last.Undone) { outcome.Refused = $"Change {last.Number} was already undone by {last.UndoneBy}."; return outcome; }
         if (last.Undo is null)
         {
             outcome.Refused = "This change cannot be undone by the register: use Undo in Revit, or put it back by hand.";
             return outcome;
         }
         outcome.Check = _source.CheckUndo(last.Undo);
-        if (outcome.Check.Missing.Count > 0)
+        // An older change can go back only if nothing done after it still holds the same elements.
+        HashSet<long> mine = ElementsOf(last);
+        mine.UnionWith(outcome.Check.Touched);
+        var clashing = later.Select(r => (r.Number, Shared: ElementsOf(r).Intersect(mine).ToList())).Where(x => x.Shared.Count > 0).ToList();
+        if (clashing.Count > 0)
+            outcome.Refused = $"Changes {string.Join(", ", clashing.Select(x => x.Number))} were made after and touched the same elements " +
+                              $"({HistoryText.Ids(clashing.SelectMany(x => x.Shared).Distinct())}): undo those first, from the last, or put it back by hand.";
+        else if (outcome.Check.Missing.Count > 0)
             outcome.Refused = $"Elements {HistoryText.Ids(outcome.Check.Missing)} are no longer in the model: they were changed after. Put it back by hand.";
         else
         {
@@ -1399,6 +1425,47 @@ public sealed class ClashService
         List<long> made = outcome.Done.NewIds.Select(s => long.TryParse(s.Split('→').Last().Trim(), out long id) ? id : 0).Where(id => id > 0).ToList();
         outcome.Record = Record("undo", $"Annullata la modifica {change.Number}: {change.Summary}", outcome.Done.Restored, made, outcome.Done.Removed, null, change.Number);
         return outcome;
+    }
+
+    // ---- old views of groups ------------------------------------------
+
+    public const string GroupViewPrefix = "Clash-MCP - ";
+
+    /// <summary>The saved views of groups that have no open clash any more.</summary>
+    public List<string> OldViews()
+    {
+        Sync();
+        List<string> current;
+        lock (_lock)
+        {
+            // Every group with open clashes, of any size: its view, if saved, stays.
+            List<(string Test, string Group, List<Clash> Clashes)> all = _data.Clashes.Where(c => c.Status is ClashStatus.New or ClashStatus.Active)
+                .GroupBy(c => (c.Test, c.Group)).Select(g => (g.Key.Test, g.Key.Group, g.ToList())).ToList();
+            current = ViewNames(all).Concat(all.Select(g => Palette.ViewName(GroupLabel(g.Group, g.Clashes)))).ToList();
+        }
+        var keep = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase);
+        return _source.ListViews(GroupViewPrefix).Where(n => !keep.Contains(n)).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>Deletes saved views of solved groups after the person at the model agrees.</summary>
+    public (List<string> Asked, string Decision, List<string> Deleted) DeleteOldViews(IReadOnlyList<string>? names)
+    {
+        List<string> old = OldViews();
+        List<string> asked = names is { Count: > 0 }
+            ? old.Where(o => names.Any(n => string.Equals(n.Trim(), o, StringComparison.OrdinalIgnoreCase))).ToList()
+            : old;
+        if (names is { Count: > 0 } && asked.Count < names.Count)
+        {
+            List<string> refused = names.Where(n => !old.Any(o => string.Equals(n.Trim(), o, StringComparison.OrdinalIgnoreCase))).ToList();
+            throw new ArgumentException($"Not views of solved groups, so they are not deleted: {string.Join(", ", refused)}. See list_old_views.");
+        }
+        if (asked.Count == 0) throw new InvalidOperationException("There is no view of a solved group to delete.");
+        Decision decision = _approver.ConfirmDeleteViews(asked);
+        if (decision != Decision.Approved) return (asked, decision.ToString(), new());
+        List<string> deleted = _source.DeleteViews(asked);
+        if (deleted.Count > 0)
+            Record("views", $"Cancellate {deleted.Count} viste di gruppi risolti: {string.Join(", ", deleted.Take(5))}{(deleted.Count > 5 ? "…" : "")}", null, null, null, null);
+        return (asked, decision.ToString(), deleted);
     }
 
     // ---- the names of the studio's parameters -----------------------

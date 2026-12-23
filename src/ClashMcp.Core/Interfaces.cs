@@ -117,6 +117,12 @@ public interface IModelSource
 
     /// <summary>Puts the model back as it was before the change, in one step of the modelling program.</summary>
     UndoResult Undo(UndoData undo);
+
+    /// <summary>Names of the 3D views whose name starts with the prefix.</summary>
+    List<string> ListViews(string prefix);
+
+    /// <summary>Deletes the 3D views with these names, except the one open on screen; returns the names deleted.</summary>
+    List<string> DeleteViews(IReadOnlyList<string> names);
 }
 
 public sealed class SearchOptions
@@ -164,4 +170,5 @@ public interface IApprover
     Decision ConfirmParameterNames(StudioNames names);
     Decision ConfirmBuriedSettings(BuriedSettings settings);
     Decision ConfirmUndo(UndoOutcome outcome);
+    Decision ConfirmDeleteViews(IReadOnlyList<string> names);
 }

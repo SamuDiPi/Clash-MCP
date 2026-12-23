@@ -13,7 +13,7 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.7.0-beta.1, in prova.
+Versione 0.8.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
@@ -262,7 +262,15 @@ Ogni modifica fatta con il connettore (spostamento, scavallo, sostituzione, camb
 - **sostituzione**: gli elementi riprendono tipo e misura di prima; con una famiglia di un'altra categoria viene rimesso un elemento della famiglia di prima, con un ID nuovo;
 - **parametro**: ogni elemento riprende il suo valore di prima.
 
-Si annulla un passo alla volta, dall'ultimo indietro. Se un elemento della modifica non c'è più, l'annullamento viene rifiutato e non cambia niente. Se gli elementi sono stati cambiati a mano dopo la modifica, conviene controllare il risultato. Subito dopo una modifica resta comunque possibile anche Annulla di Revit.
+Di solito si annulla l'ultima modifica. Si può anche annullare una modifica precedente per numero («Annulla la modifica 12»), purché nessuna modifica fatta dopo, e ancora in piedi, abbia toccato gli stessi elementi: altrimenti viene detto quali annullare prima. Se un elemento della modifica non c'è più, l'annullamento viene rifiutato e non cambia niente. Se gli elementi sono stati cambiati a mano dopo la modifica, conviene controllare il risultato. Subito dopo una modifica resta comunque possibile anche Annulla di Revit.
+
+## Viste dei gruppi risolti
+
+«Cancella le viste dei gruppi risolti» elenca le viste 3D salvate per i gruppi («Clash-MCP - …») che non hanno più interferenze aperte e, dopo la conferma nella finestra di Revit, le cancella. Si possono anche chiedere solo alcune per nome. Non vengono mai toccate la vista Clash-MCP del registro, la vista aperta sullo schermo e le viste rinominate a mano. La cancellazione resta nello storico e si annulla con Annulla di Revit.
+
+## Due Revit aperti insieme
+
+Ogni Revit con Clash-MCP apre un canale suo e scrive quale modello ha davanti. Con un solo Revit aperto non cambia niente. Con due o più, Claude chiede su quale modello lavorare («Quali Revit sono aperti?», poi «Lavora sul modello Scuola») e da lì parla con quello, finché non ne scegli un altro o lo chiudi. Il connettore e il componente in Revit vanno aggiornati insieme: un connettore vecchio non trova il canale nuovo.
 
 ## Segnalare un problema
 

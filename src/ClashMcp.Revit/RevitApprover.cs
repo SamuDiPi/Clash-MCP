@@ -189,6 +189,19 @@ public sealed class RevitApprover : IApprover
         return Ask("Scrivere questo valore?", text.ToString(), "Scrivi", "Non scrivere");
     }
 
+    public Decision ConfirmDeleteViews(IReadOnlyList<string> names)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"Viste 3D di gruppi che non hanno più interferenze aperte: {names.Count}");
+        text.AppendLine();
+        foreach (string n in names.Take(20)) text.AppendLine("• " + n);
+        if (names.Count > 20) text.AppendLine($"e altre {names.Count - 20}");
+        text.AppendLine();
+        text.AppendLine("La vista aperta sullo schermo e la vista Clash-MCP del registro non vengono toccate.");
+        text.AppendLine("La cancellazione si può annullare con Annulla di Revit, in un solo passo.");
+        return Ask("Cancellare queste viste?", text.ToString(), "Cancella le viste", "Lasciale");
+    }
+
     public Decision ConfirmUndo(UndoOutcome o)
     {
         ChangeRecord c = o.Change!;
