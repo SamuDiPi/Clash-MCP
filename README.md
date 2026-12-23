@@ -13,15 +13,15 @@ Il programma di modellazione trova le interferenze ma non le gestisce: a ogni la
 
 ## Stato
 
-Versione 0.3.0-beta.1, in sviluppo.
+Versione 0.4.0-beta.1, in prova.
 
 | Parte | Stato |
 |---|---|
 | Nucleo (`src/ClashMcp.Core`) | Scritto, con prove automatiche |
 | Server MCP (`src/ClashMcp.Server`) | Scritto, con prove automatiche |
-| Componente per Revit 2025 e successivi (`src/ClashMcp.Revit`) | Scritto, mai compilato contro Revit né provato su un modello |
+| Componente per Revit 2025 e successivi (`src/ClashMcp.Revit`) | Compilato con Revit sui computer dello studio, in prova |
 
-Il componente è stato scritto su un computer senza Revit. È stato controllato dal compilatore solo contro un'imitazione dell'API scritta a memoria, che non fa parte di questa repo. La prima compilazione vera e tutte le prove sono ancora da fare.
+Il componente viene scritto su un computer senza Revit e si compila con Revit vero solo dove si installa. È in prova sui computer dello studio: le funzioni aggiunte di recente (sostituzione di elementi, scavallo su più tratti, spazi di rispetto su più lati, verbale) non sono ancora state provate su un modello.
 
 Senza il componente l'estensione parte e risponde, ma ogni strumento dice che il registro non è raggiungibile.
 
@@ -62,6 +62,15 @@ L'installatore legge dal Revit installato quale .NET usa, perché cambia con gli
 Al primo avvio Revit chiede se caricare il componente, e nella scheda dei componenti aggiuntivi compare il pannello Clash-MCP. Le librerie di Revit vengono lette dalla sua cartella di installazione e non vengono copiate.
 
 Se l'estensione non si apre da sola, in Claude Desktop si va in Impostazioni, Estensioni, e si trascina lì il file `Clash-MCP.mcpb`. Dalla stessa pagina si spegne e si toglie.
+
+### Aggiornare
+
+Dove Clash-MCP c'è già, con Revit chiuso, basta un doppio clic su `Aggiorna.cmd`. Scarica l'ultima versione da questa pagina, la installa come la prima volta e alla fine apre l'estensione in Claude Desktop, da confermare. Registri, regole e impostazioni restano come sono.
+
+- Lavora in `%LOCALAPPDATA%\Clash-MCP\aggiornamento` e non tocca la cartella da cui lo lanci.
+- Se Claude Desktop non sostituisce l'estensione, in Impostazioni, Estensioni si toglie Clash-MCP e si trascina lì il file `Clash-MCP.mcpb` di cui `Aggiorna.cmd` scrive il percorso; poi si chiude del tutto Claude Desktop e lo si riapre.
+- `Aggiorna.cmd` c'è dalla versione 0.4.0-beta.1: chi ha una versione precedente aggiorna l'ultima volta a mano, scaricando lo zip e facendo doppio clic su `Installa.cmd`.
+- Scarica ed esegue il codice di questa repo così com'è sul ramo `main`: va usato solo finché la repo resta sotto il controllo dello studio.
 
 ### Creare il pacchetto pronto
 

@@ -291,7 +291,7 @@ if (-not $SenzaClaude) {
     if ($aperta) {
         Write-Host "$n. Si e' aperto Claude Desktop con la richiesta di installare l'estensione Clash-MCP: conferma."; $n++
     } else {
-        Write-Host "$n. Apri Claude Desktop, vai in Impostazioni, Estensioni, e trascina li' il file Clash-MCP.mcpb che trovi in questa cartella."; $n++
+        Write-Host "$n. Apri Claude Desktop, vai in Impostazioni, Estensioni, e trascina li' il file $fileEstensione"; $n++
     }
     Write-Host "$n. Con un modello aperto in Revit, scrivi a Claude: 'Da dove comincio?'"
 }
@@ -300,3 +300,4 @@ if ($Pacchetto) {
     Write-Host "Il pacchetto da dare agli altri e' $archivio" -ForegroundColor White
     Write-Host "Prima di darlo a qualcuno controlla su questo computer che l'Autoprova sia superata."
 }
+exit 0
