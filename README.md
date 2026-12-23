@@ -194,6 +194,23 @@ I controlli guardano il modello **come lo mostrano le viste del progetto**: stes
 
 Basta chiedere a Claude **«cosa sai fare?»**: risponde con l'elenco di quello che il connettore fa, raggruppato per argomento, con la frase da scrivere per ognuna, e con quello che non fa. C'è anche il comando pronto **Cosa sai fare?**. Funziona anche senza un modello aperto.
 
+## Sostituire elementi
+
+L'assistente può dare a uno o più elementi **un altro tipo della stessa categoria**: per esempio pozzetti, scatole, lampade o passerelle. Si indicano gli ID, oppure "tutti quelli di questo tipo", anche solo su un livello. Può anche cambiare la **misura** di passerelle, tubi protettivi, tubazioni e canali: i raccordi collegati si adeguano. C'è il comando pronto **Sostituisci elementi**.
+
+1. Elenca i tipi caricati nel modello per quella categoria: **il tipo e la misura li scegli tu**, l'assistente non li propone.
+2. Prova la sostituzione senza toccare il modello: quanti elementi cambiano, quali interferenze spariscono o compaiono (se gli dai un controllo), quali parametri compilati si perdono perché il nuovo tipo non li ha, quali collegamenti si staccano.
+3. Se sei d'accordo nella finestra di Revit, la fa in un'unica modifica annullabile.
+
+Workset e parametri compilati restano: se il nuovo tipo ha lo stesso parametro, il valore di prima viene riscritto.
+
+Limiti:
+
+- un tipo appartiene a una categoria: una famiglia generica non diventa un apparecchio elettrico;
+- una famiglia diversa può avere il punto di inserimento altrove: controlla la posizione dei nuovi elementi;
+- nei modelli condivisi la prova non cambia il modello, per non prendere niente in prestito: interferenze, parametri persi e collegamenti si vedono dopo la sostituzione, che resta annullabile;
+- al massimo 500 elementi per volta.
+
 ## Spazi di rispetto
 
 Un controllo può cercare, invece delle sovrapposizioni, lo **spazio che deve restare libero** intorno a un elemento: davanti a un quadro da aprire, davanti e ai lati di una macchina da mantenere, sopra o sotto. I lati si scelgono tra davanti, dietro, fianchi, sopra e sotto; la profondità la dai tu, il programma non ne propone. Tra i controlli proposti ci sono **spazio-quadri** e **spazio-macchine**.

@@ -114,6 +114,55 @@ public class ConnectorTests
     }
 
     [Fact]
+    public void Elements_take_another_type_only_after_a_trial_and_the_yes_of_the_person_at_the_model()
+    {
+        var (service, source, approver) = Service();
+        ElementInfo chamber = El(1, "Pipes"), other = El(2, "Pipes"), beam = El(10, "Structural Framing"), wall = El(20, "Walls");
+        source.Next = new() { Raw(chamber, beam) };
+        service.RunTest("pipes-beams", 10);
+        source.Types = new() { new TypeInfo { Id = 500, Family = "Pozzetto", Name = "40x40", Count = 3 }, new TypeInfo { Id = 501, Family = "Pozzetto", Name = "60x60" }, new TypeInfo { Id = 502, Family = "Scatola", Name = "S1" } };
+        Assert.Equal(2, service.ListTypes("Generic Models", "pozzett").Count);
+        Assert.Throws<ArgumentException>(() => service.ListTypes(" "));
+
+        source.Swap = new ReplacePlan
+        {
+            Elements = { 1, 2 }, Category = "Pipes", FromTypes = { ["Pozzetto : 40x40"] = 2 }, ToType = source.Types[1], Touched = { 1, 2 }, Tried = true,
+            // The bigger chamber no longer touches the beam but touches the wall; the two changed ones touching each other do not count.
+            Clashes = { Raw(chamber, wall), Raw(chamber, other) }, Lost = { "Codice → 2" }, Disconnected = { 2 },
+        };
+        var request = new ReplaceRequest { SameTypeAs = 1, Level = "Interrato", TypeId = 501 };
+        ReplaceOutcome tried = service.TryReplace(request, "pipes-beams");
+        Assert.Equal(2, tried.Count);
+        Assert.Single(tried.Resolved);
+        Assert.Equal(20, Assert.Single(tried.Created).B.Id);
+        Assert.Equal(new[] { "Codice → 2" }, tried.Lost);
+        Assert.Equal(new long[] { 2 }, tried.Disconnected);
+        Assert.Null(source.Swapped);
+
+        Assert.Throws<ArgumentException>(() => service.TryReplace(new ReplaceRequest { TypeId = 501 }));
+        Assert.Throws<ArgumentException>(() => service.TryReplace(new ReplaceRequest { Ids = { 1 } }));
+        Assert.Throws<ArgumentException>(() => service.TryReplace(new ReplaceRequest { Ids = { 1 }, SameTypeAs = 1, TypeId = 501 }));
+        Assert.Throws<ArgumentException>(() => service.TryReplace(new ReplaceRequest { Ids = { 1 }, WidthMm = -5 }));
+        Assert.Throws<ArgumentException>(() => service.TryReplace(new ReplaceRequest { Ids = { 1 }, WidthMm = 300, DiameterMm = 50 }));
+        Assert.Throws<KeyNotFoundException>(() => service.TryReplace(request, "nessuno"));
+
+        approver.Answer = Decision.Rejected;
+        Assert.False(service.ApplyReplace(request).Applied);
+        Assert.Null(source.Swapped);
+        approver.Answer = Decision.Approved;
+        ReplaceOutcome done = service.ApplyReplace(request);
+        Assert.True(done.Applied);
+        Assert.Equal(501, source.Swapped!.TypeId);
+        Assert.Equal(2, approver.LastSwap!.Count);
+
+        source.Edit = new EditStatus { Shared = true, Held = { new HeldElement(1, "anna") } };
+        int asked = approver.Asked;
+        Assert.Throws<InvalidOperationException>(() => service.ApplyReplace(request));
+        Assert.Equal(asked, approver.Asked);
+        Directory.Delete(source.Dir, true);
+    }
+
+    [Fact]
     public void Asked_what_it_can_do_it_answers_without_a_model_and_names_only_real_requests()
     {
         Assert.NotEmpty(Capabilities.All);

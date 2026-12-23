@@ -39,6 +39,8 @@ public static class Capabilities
             "Proponi una soluzione per il gruppo più grande.", "Proponi una soluzione per un gruppo"),
         new("Soluzioni", "Fa uno scavallo dell'ostacolo con passerelle, tubi protettivi, tubazioni e canali, anche su più tratti in fila. I nuovi pezzi prendono workset e parametri del tratto a cui si agganciano.",
             "Prova a scavalcare la trave con la passerella."),
+        new("Modifiche", "Sostituisce elementi con un altro tipo della stessa categoria, per esempio pozzetti, scatole, lampade o passerelle, uno per uno o tutti quelli di un tipo su un livello, mantenendo workset e parametri. Cambia anche la misura di passerelle, tubi protettivi, tubazioni e canali. Prima prova, poi chiede la conferma in Revit.",
+            "Sostituisci i pozzetti 40x40 del piano interrato con quelli 60x60.", "Sostituisci elementi"),
         new("Soluzioni", "Nei modelli condivisi controlla chi tiene gli elementi e li prende in prestito a tuo nome solo quando confermi.",
             "Posso spostare questi elementi o li tiene qualcun altro?"),
 

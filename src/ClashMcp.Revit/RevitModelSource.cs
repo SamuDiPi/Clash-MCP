@@ -1249,6 +1249,312 @@ public sealed class RevitModelSource : IModelSource
         }
     }
 
+    // ---- changing type or size ---------------------------------------------
+
+    public List<TypeInfo> ListTypes(string category, string? nameContains) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        HashSet<string> names = NameSet(new[] { category });
+        var counts = new Dictionary<long, int>();
+        foreach (Element e in ElementsOf(doc, names))
+        {
+            long type = e.GetTypeId().Value;
+            counts[type] = counts.GetValueOrDefault(type) + 1;
+        }
+        var types = new List<TypeInfo>();
+        foreach (ElementType t in new FilteredElementCollector(doc).OfClass(typeof(ElementType)).Cast<ElementType>())
+        {
+            if (!InNames(t.Category, names)) continue;
+            var info = new TypeInfo
+            {
+                Id = t.Id.Value, Category = t.Category?.Name ?? "", CategoryCode = CodeOf(t.Category) ?? "",
+                Family = t.FamilyName ?? "", Name = t.Name, Count = counts.GetValueOrDefault(t.Id.Value),
+            };
+            if (nameContains is null || info.Label().Contains(nameContains, StringComparison.OrdinalIgnoreCase)) types.Add(info);
+        }
+        if (types.Count == 0 && !doc.Settings.Categories.Cast<Category>().Any(c => InNames(c, names)))
+            throw new ArgumentException($"No category '{category}' in the model: see describe_model for the names.");
+        return types.OrderBy(t => t.Family, StringComparer.OrdinalIgnoreCase).ThenBy(t => t.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    });
+
+    /// <summary>The elements of a change: the ids, or all those of the type of one element, on a level if given.</summary>
+    static List<Element> ToReplace(Document doc, ReplaceRequest r, int limit)
+    {
+        List<Element> elements;
+        if (r.SameTypeAs is long one)
+        {
+            Element sample = HostElement(doc, new ElementRef("", one));
+            long type = sample.GetTypeId().Value;
+            if (sample.Category is null) throw new ArgumentException($"Element {one} has no category.");
+            elements = new FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(new ElementCategoryFilter(sample.Category.Id))
+                .Where(e => e.GetTypeId().Value == type)
+                .Where(e => r.Level is null || string.Equals(LevelName(doc, e), r.Level, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            if (elements.Count == 0) throw new KeyNotFoundException($"No element of that type{(r.Level is null ? "" : $" on level '{r.Level}'")}.");
+        }
+        else elements = HostElements(doc, r.Ids.Select(id => new ElementRef("", id)).ToList());
+        if (elements.Count > limit) throw new ArgumentException($"{elements.Count} elements: more than {limit}. Change them in smaller groups, for example one level at a time.");
+        long? category = elements[0].Category?.Id.Value;
+        if (elements.Any(e => e.Category?.Id.Value != category))
+            throw new ArgumentException("The elements are of different categories: a type belongs to one category, change them separately.");
+        if (doc.IsReadOnly) throw new InvalidOperationException("The model is read-only.");
+        return elements;
+    }
+
+    /// <summary>The size parameters of a straight piece, by what the request gives.</summary>
+    static List<(BuiltInParameter Parameter, double Mm)> SizeOf(MEPCurve piece, ReplaceRequest r)
+    {
+        var sizes = new List<(BuiltInParameter, double)>();
+        void Add(BuiltInParameter bip, double? mm)
+        {
+            if (mm is double value) sizes.Add((bip, value));
+        }
+        switch (piece)
+        {
+            case Autodesk.Revit.DB.Electrical.CableTray:
+                Add(BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM, r.WidthMm); Add(BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM, r.HeightMm);
+                if (r.DiameterMm is not null) throw new ArgumentException("A cable tray has width and height, not a diameter.");
+                break;
+            case Autodesk.Revit.DB.Electrical.Conduit:
+                Add(BuiltInParameter.RBS_CONDUIT_DIAMETER_PARAM, r.DiameterMm);
+                if (r.WidthMm is not null || r.HeightMm is not null) throw new ArgumentException("A conduit has a diameter, not width and height.");
+                break;
+            case Autodesk.Revit.DB.Plumbing.Pipe:
+                Add(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, r.DiameterMm);
+                if (r.WidthMm is not null || r.HeightMm is not null) throw new ArgumentException("A pipe has a diameter, not width and height.");
+                break;
+            default:
+                Add(BuiltInParameter.RBS_CURVE_WIDTH_PARAM, r.WidthMm); Add(BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, r.HeightMm); Add(BuiltInParameter.RBS_CURVE_DIAMETER_PARAM, r.DiameterMm);
+                break;
+        }
+        return sizes;
+    }
+
+    static readonly HashSet<BuiltInParameter> SizeParameters = new()
+    {
+        BuiltInParameter.RBS_CABLETRAY_WIDTH_PARAM, BuiltInParameter.RBS_CABLETRAY_HEIGHT_PARAM, BuiltInParameter.RBS_CONDUIT_DIAMETER_PARAM,
+        BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, BuiltInParameter.RBS_CURVE_WIDTH_PARAM, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM,
+    };
+
+    /// <summary>A parameter value kept aside before a change, to be written back.</summary>
+    sealed record Kept(string Name, StorageType Storage, string? Text, int Integer, double Number, ElementId? Id)
+    {
+        public bool SameAs(Parameter p) => p.StorageType == Storage && Storage switch
+        {
+            StorageType.String => (p.AsString() ?? "") == (Text ?? ""),
+            StorageType.Integer => p.AsInteger() == Integer,
+            StorageType.Double => Math.Abs(p.AsDouble() - Number) < 1e-9,
+            StorageType.ElementId => p.AsElementId()?.Value == Id?.Value,
+            _ => true,
+        };
+
+        public void WriteTo(Parameter p)
+        {
+            switch (Storage)
+            {
+                case StorageType.String: p.Set(Text ?? ""); break;
+                case StorageType.Integer: p.Set(Integer); break;
+                case StorageType.Double: p.Set(Number); break;
+                case StorageType.ElementId: if (Id is not null) p.Set(Id); break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The values the person wrote on the element: its own parameters (project, shared, family), not those
+    /// of the program, which follow the type; and the workset.
+    /// </summary>
+    static List<Kept> KeepValues(Element e)
+    {
+        var kept = new List<Kept>();
+        foreach (Parameter p in e.Parameters)
+        {
+            if (p.Definition?.Name is not string name || !p.HasValue || p.IsReadOnly) continue;
+            bool own = p.Definition is not InternalDefinition d || d.BuiltInParameter == BuiltInParameter.INVALID;
+            bool workset = p.Definition is InternalDefinition w && w.BuiltInParameter == BuiltInParameter.ELEM_PARTITION_PARAM;
+            if (!own && !workset) continue;
+            if (p.StorageType == StorageType.String && string.IsNullOrEmpty(p.AsString())) continue;
+            kept.Add(new Kept(name, p.StorageType, p.StorageType == StorageType.String ? p.AsString() : null,
+                p.StorageType == StorageType.Integer ? p.AsInteger() : 0, p.StorageType == StorageType.Double ? p.AsDouble() : 0,
+                p.StorageType == StorageType.ElementId ? p.AsElementId() : null));
+        }
+        return kept;
+    }
+
+    /// <summary>The elements the connectors of this one are joined to.</summary>
+    static HashSet<long> JoinedOwners(Element e)
+    {
+        var owners = new HashSet<long>();
+        ConnectorSet? set = ConnectorsOf(e);
+        if (set is null) return owners;
+        foreach (Connector c in set)
+        {
+            if (!c.IsConnected) continue;
+            foreach (Connector other in c.AllRefs)
+                if (other.Owner is Element owner && owner.Id.Value != e.Id.Value && other.ConnectorType == ConnectorType.End) owners.Add(owner.Id.Value);
+        }
+        return owners;
+    }
+
+    /// <summary>
+    /// Changes the type and the size of the elements, then writes back what the change emptied. Used by
+    /// the trial, inside a change that is undone, and by the real change.
+    /// </summary>
+    static void ChangeAll(Document doc, List<Element> elements, ReplaceRequest r, ReplaceResult result)
+    {
+        var before = new Dictionary<long, (List<Kept> Values, HashSet<long> Joined)>();
+        foreach (Element e in elements) before[e.Id.Value] = (KeepValues(e), JoinedOwners(e));
+        ElementId? type = r.TypeId is long t ? new ElementId(t) : null;
+        foreach (Element e in elements)
+        {
+            try
+            {
+                if (type is not null && e.GetTypeId().Value != type.Value)
+                {
+                    if (!e.IsValidType(type)) { result.Failed.Add($"{e.Id.Value}: the new type is not valid for this element"); continue; }
+                    e.ChangeTypeId(type);
+                }
+                if (r.ChangesSize)
+                {
+                    if (e is not MEPCurve piece) { result.Failed.Add($"{e.Id.Value}: only straight pieces change size"); continue; }
+                    foreach ((BuiltInParameter bip, double mm) in SizeOf(piece, r))
+                    {
+                        Parameter? p = piece.get_Parameter(bip);
+                        if (p is null || p.IsReadOnly) throw new InvalidOperationException("this size cannot be written on it");
+                        p.Set(mm / FeetToMm);
+                    }
+                }
+                result.Changed.Add(e.Id.Value);
+            }
+            catch (Exception ex) when (ex is Autodesk.Revit.Exceptions.ApplicationException or InvalidOperationException)
+            {
+                result.Failed.Add($"{e.Id.Value}: {ex.Message}");
+            }
+        }
+        doc.Regenerate();
+        foreach (Element e in elements.Where(x => result.Changed.Contains(x.Id.Value)))
+        {
+            (List<Kept> values, HashSet<long> joined) = before[e.Id.Value];
+            foreach (Kept k in values)
+            {
+                Parameter? p = e.LookupParameter(k.Name);
+                if (p is null) { result.Lost.Add($"{k.Name} → {e.Id.Value}"); continue; }
+                if (k.SameAs(p)) continue;
+                if (p.IsReadOnly || p.StorageType != k.Storage) { result.Lost.Add($"{k.Name} → {e.Id.Value}"); continue; }
+                try { k.WriteTo(p); result.Restored.Add($"{k.Name} → {e.Id.Value}"); }
+                catch (Autodesk.Revit.Exceptions.ApplicationException) { result.Lost.Add($"{k.Name} → {e.Id.Value}"); }
+            }
+            if (joined.Count > 0 && !joined.IsSubsetOf(JoinedOwners(e))) result.Disconnected.Add(e.Id.Value);
+        }
+    }
+
+    public ReplacePlan TryReplace(ReplaceRequest request, TestDefinition? test, SearchOptions options, int limit) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        List<Element> elements = ToReplace(doc, request, limit);
+        var plan = new ReplacePlan { Elements = elements.Select(e => e.Id.Value).ToList(), Category = elements[0].Category?.Name ?? "" };
+        foreach (Element e in elements)
+        {
+            string name = doc.GetElement(e.GetTypeId()) is ElementType t ? $"{t.FamilyName} : {t.Name}" : e.Name;
+            plan.FromTypes[name] = plan.FromTypes.GetValueOrDefault(name) + 1;
+        }
+        if (request.TypeId is long typeId)
+        {
+            if (doc.GetElement(new ElementId(typeId)) is not ElementType to) throw new KeyNotFoundException($"No type with id {typeId}: see list_types.");
+            if (to.Category?.Id.Value != elements[0].Category?.Id.Value)
+                throw new ArgumentException($"The type {typeId} is of the category «{to.Category?.Name}», the elements of «{plan.Category}»: a type never crosses categories.");
+            plan.ToType = new TypeInfo { Id = to.Id.Value, Category = to.Category?.Name ?? "", CategoryCode = CodeOf(to.Category) ?? "", Family = to.FamilyName ?? "", Name = to.Name };
+        }
+        if (request.ChangesSize)
+        {
+            if (elements.Any(e => e is not MEPCurve)) throw new ArgumentException("Only straight trays, conduits, pipes and ducts change size; for other elements choose another type.");
+            foreach (MEPCurve piece in elements.Cast<MEPCurve>())
+            {
+                SizeOf(piece, request); // says now when a size does not fit the kind of piece
+                foreach (long id in JoinedOwners(piece))
+                    if (doc.GetElement(new ElementId(id)) is Element joined && IsRunPiece(joined) && !plan.Fittings.Contains(id)) plan.Fittings.Add(id);
+            }
+        }
+        plan.Touched = plan.Elements.Concat(plan.Fittings).Distinct().ToList();
+
+        // In a workshared model even a change that is undone may leave the elements borrowed: there the
+        // trial only reads, and says so.
+        if (doc.IsWorkshared)
+        {
+            plan.Warnings.Add("The model is workshared: the change was not tried, so that nothing is borrowed. Clashes, lost parameters and broken joints are known only after it is made.");
+            return plan;
+        }
+
+        Run? run = test is null ? null : new Run { Doc = doc, Parts = Parts(doc, test.IncludeLinks), Test = test, Options = options };
+        if (run is not null) PrepareSwitches(run); // opens families: must come before any transaction
+        var trial = new ReplaceResult();
+        using var transaction = new Transaction(doc, "Clash-MCP: prova di sostituzione");
+        try
+        {
+            transaction.Start();
+            if (run is not null) SwitchOff(run, transaction);
+            ChangeAll(doc, elements, request, trial);
+            if (run is not null)
+            {
+                var ids = new HashSet<long>(plan.Touched);
+                Pairs(run, Items(run, run.NamesA, run.IsClearance), Items(run, run.NamesB, false), item => item.Model.IsHost && ids.Contains(item.Id));
+                plan.Clashes = run.Result.Clashes;
+                plan.Warnings.AddRange(run.Result.Warnings);
+            }
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException e)
+        {
+            Log.Error("prova di sostituzione", e);
+            throw new InvalidOperationException("Revit could not try the change: " + e.Message);
+        }
+        finally
+        {
+            if (transaction.HasStarted()) transaction.RollBack();
+        }
+        plan.Tried = true;
+        plan.Lost = trial.Lost;
+        plan.Disconnected = trial.Disconnected;
+        plan.Warnings.AddRange(trial.Failed.Select(f => "Would not change: " + f));
+        if (request.TypeId is not null && elements.Any(e => e is FamilyInstance))
+            plan.Warnings.Add("A family of another kind may have its insertion point elsewhere: check the position of the new elements.");
+        return plan;
+    });
+
+    public ReplaceResult Replace(ReplaceRequest request, int limit) => _bridge.Run(app =>
+    {
+        Document doc = ActiveDoc(app);
+        List<Element> elements = ToReplace(doc, request, limit);
+        var touched = elements.Select(e => e.Id).ToList();
+        if (request.ChangesSize)
+            foreach (Element e in elements)
+                foreach (long id in JoinedOwners(e))
+                    if (doc.GetElement(new ElementId(id)) is Element joined && IsRunPiece(joined)) touched.Add(joined.Id);
+        Borrow(doc, touched.GroupBy(id => id.Value).Select(g => g.First()).ToList(), "una sostituzione");
+
+        var result = new ReplaceResult();
+        using var transaction = new Transaction(doc, "Clash-MCP: sostituzione");
+        transaction.Start();
+        try
+        {
+            ChangeAll(doc, elements, request, result);
+        }
+        catch (Autodesk.Revit.Exceptions.ApplicationException e)
+        {
+            transaction.RollBack();
+            Log.Error("sostituzione", e);
+            throw new InvalidOperationException("Revit could not make the change, and nothing was changed: " + e.Message);
+        }
+        if (result.Changed.Count == 0)
+        {
+            transaction.RollBack();
+            throw new InvalidOperationException("No element could be changed, and nothing was changed: " + string.Join("; ", result.Failed.Take(5)));
+        }
+        if (transaction.Commit() != TransactionStatus.Committed)
+            throw new InvalidOperationException("Revit did not accept the change, and nothing was changed.");
+        Log.Write($"sostituzione: {result.Changed.Count} elementi cambiati, {result.Failed.Count} no, {result.Restored.Count} valori riscritti, {result.Lost.Count} persi");
+        return result;
+    });
+
     // ---- phases -----------------------------------------------------------
 
     /// <summary>

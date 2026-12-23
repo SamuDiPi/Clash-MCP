@@ -1081,6 +1081,90 @@ public sealed class ClashService
         return outcome;
     }
 
+    // ---- changing type or size ----------------------------------------
+
+    /// <summary>More elements than this are not changed in one go.</summary>
+    public const int MaxReplaced = 500;
+
+    public List<TypeInfo> ListTypes(string category, string? nameContains = null)
+    {
+        if (string.IsNullOrWhiteSpace(category)) throw new ArgumentException("Give the category, by name or code (see describe_model).");
+        return _source.ListTypes(category.Trim(), string.IsNullOrWhiteSpace(nameContains) ? null : nameContains.Trim());
+    }
+
+    /// <summary>What changing the type or the size would do. Nothing changes in the model.</summary>
+    public ReplaceOutcome TryReplace(ReplaceRequest request, string? testName = null)
+    {
+        Sync();
+        return ReplaceTrial(request, testName);
+    }
+
+    ReplaceOutcome ReplaceTrial(ReplaceRequest request, string? testName)
+    {
+        request.Ids = request.Ids.Where(id => id > 0).Distinct().ToList();
+        if (request.Ids.Count == 0 && request.SameTypeAs is null) throw new ArgumentException("Give the ids of the elements, or sameTypeAs with the id of one element to change all those of its type.");
+        if (request.Ids.Count > 0 && request.SameTypeAs is not null) throw new ArgumentException("Give either ids or sameTypeAs, not both.");
+        if (request.TypeId is null && !request.ChangesSize) throw new ArgumentException("Say what to change: typeId (see list_types), or a size (widthMm, heightMm, diameterMm).");
+        if (request.WidthMm <= 0 || request.HeightMm <= 0 || request.DiameterMm <= 0) throw new ArgumentException("A size must be more than zero.");
+        if (request.DiameterMm is not null && (request.WidthMm is not null || request.HeightMm is not null)) throw new ArgumentException("Give a diameter, or width and height, not both.");
+        if (request.Ids.Count > MaxReplaced) throw new ArgumentException($"More than {MaxReplaced} elements: change them in smaller groups, for example one level at a time.");
+
+        TestDefinition? test = null;
+        var options = new SearchOptions();
+        lock (_lock)
+        {
+            if (!string.IsNullOrWhiteSpace(testName)) test = Find(testName) ?? throw new KeyNotFoundException($"No test named '{testName}'.");
+            options.Exclusions = _data.Exclusions.Where(x => x.State == RuleState.Approved).ToList();
+        }
+        ReplacePlan plan = _source.TryReplace(request, test, options, MaxReplaced);
+        EditStatus edit = _source.EditState(plan.Touched.Select(t => new ElementRef("", t)).ToList());
+
+        var outcome = new ReplaceOutcome
+        {
+            Count = plan.Elements.Count, Elements = plan.Elements, Category = plan.Category, FromTypes = plan.FromTypes, ToType = plan.ToType,
+            WidthMm = request.WidthMm, HeightMm = request.HeightMm, DiameterMm = request.DiameterMm,
+            Fittings = plan.Fittings.Count > 0 ? plan.Fittings : null, Tried = plan.Tried,
+            Lost = plan.Lost.Count > 0 ? plan.Lost : null, Disconnected = plan.Disconnected.Count > 0 ? plan.Disconnected : null,
+            Warnings = plan.Warnings.Count > 0 ? plan.Warnings : null,
+            Edit = edit.Shared ? edit : null,
+        };
+        if (test is not null && plan.Tried)
+            lock (_lock)
+            {
+                HashSet<long> changed = plan.Elements.Concat(plan.Fittings).ToHashSet();
+                bool Is(ElementInfo e) => e.Document.Length == 0 && changed.Contains(e.Id);
+                HashSet<string> current = _data.Clashes.Where(c => c.Test == test.Name && c.Status != ClashStatus.Resolved && (Is(c.A) || Is(c.B)))
+                                               .Select(c => c.Key).ToHashSet();
+                var still = new HashSet<string>();
+                foreach (RawClash r in plan.Clashes.Where(r => Counts(test, r)))
+                {
+                    if (Is(r.A) && Is(r.B)) continue; // between the elements changed together, where they are joined
+                    string key = Clash.MakeKey(test.Name, r.A, r.B);
+                    if (current.Contains(key)) still.Add(key);
+                    else outcome.Created.Add(r);
+                }
+                outcome.Remaining = still.Count;
+                outcome.Resolved = current.Where(k => !still.Contains(k)).OrderBy(k => k, StringComparer.Ordinal).ToList();
+            }
+        return outcome;
+    }
+
+    /// <summary>Changes the type or the size after showing the person at the model what the change does.</summary>
+    public ReplaceOutcome ApplyReplace(ReplaceRequest request, string? testName = null)
+    {
+        Sync();
+        ReplaceOutcome outcome = ReplaceTrial(request, testName);
+        if (outcome.Edit?.Blocked() is string blocked) throw new InvalidOperationException(blocked);
+        Decision decision = _approver.ConfirmReplace(outcome);
+        outcome.UserDecision = decision.ToString();
+        if (decision == Decision.Approved)
+        {
+            outcome.Built = _source.Replace(request, MaxReplaced);
+            outcome.Applied = outcome.Built.Changed.Count > 0;
+        }
+        return outcome;
+    }
+
     // ---- buried networks ----------------------------------------------
 
     /// <summary>The findings on buried networks are filed in the register under this test.</summary>

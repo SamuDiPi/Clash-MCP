@@ -36,6 +36,7 @@ public static class Prompts
     public static readonly IReadOnlyDictionary<string, string> Fallback = new Dictionary<string, string>
     {
         ["riunione-di-coordinamento.dal"] = "l'ultima sessione di lavoro",
+        ["sostituisci-elementi.cosa"] = "alcuni elementi del modello",
         ["togli-i-falsi-clash.categorie"] = "le categorie dove di solito si trovano: rivelatori e dispositivi antincendio, apparecchi di illuminazione, dispositivi elettrici, attrezzature",
     };
 
@@ -131,6 +132,15 @@ public static class Prompts
             " Dimmi a parte quanti attraversamenti passano in elementi con resistenza al fuoco: vanno sigillati." +
             " 5) Dimmi cosa non è stato possibile leggere e perché." +
             " 6) Chiedimi se esportare la tabella da mandare agli altri progettisti."),
+
+        new("sostituisci-elementi", "Sostituisci elementi",
+            "Cambia il tipo o la misura di elementi del modello, per esempio pozzetti o scatole, dopo una prova e la tua conferma in Revit.",
+            "Voglio sostituire undefined." + Ground +
+            " 1) Trova gli elementi: chiedimi se sono alcuni, con i loro ID, o tutti quelli di un tipo, ed eventualmente su quale livello." +
+            " 2) Elencami i tipi disponibili della stessa categoria e chiedimi con quale sostituirli: non sceglierlo tu, e non proporre misure." +
+            " 3) Prova la sostituzione, contro un test se ce n'è uno adatto, e dimmi quanti elementi cambiano, quali interferenze spariscono o compaiono, quali parametri si perdono e quali collegamenti si staccano." +
+            " 4) Se sono d'accordo, falla: la confermo io nella finestra del programma. Poi dimmi cosa è cambiato e cosa resta da sistemare a mano.",
+            new PromptArgument("cosa", "Cosa sostituire, per esempio i pozzetti del piazzale.")),
 
         new("controllo-interrati", "Controlla le reti interrate",
             "Controlla distanze tra reti, profondità di posa, pendenze e tratte tra pozzetti dei tubi interrati.",

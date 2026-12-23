@@ -66,6 +66,18 @@ public interface IModelSource
     /// </summary>
     BypassResult Bypass(BypassRequest request);
 
+    /// <summary>The types loaded in the open model for a category, with how many elements have each.</summary>
+    List<TypeInfo> ListTypes(string category, string? nameContains);
+
+    /// <summary>
+    /// What a change of type or size would do. Where the model can be changed and undone without
+    /// borrowing anything, it is tried: clashes with the test when given, parameters that go, joints that break.
+    /// </summary>
+    ReplacePlan TryReplace(ReplaceRequest request, TestDefinition? test, SearchOptions options, int limit);
+
+    /// <summary>Changes the type or the size as one change, and writes back the parameters the change emptied.</summary>
+    ReplaceResult Replace(ReplaceRequest request, int limit);
+
     /// <summary>
     /// The buried straight pieces chosen by the settings, with their network, their size, the depth of
     /// their top below the ground and what each end is joined to; and the chambers.
@@ -122,5 +134,6 @@ public interface IApprover
     Decision ConfirmExclusion(GeometryExclusion exclusion, int openClashes);
     Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome);
     Decision ConfirmBypass(BypassOutcome outcome);
+    Decision ConfirmReplace(ReplaceOutcome outcome);
     Decision ConfirmBuriedSettings(BuriedSettings settings);
 }

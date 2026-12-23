@@ -65,6 +65,9 @@ public static class Tools
         ["apply_move"] = ("Sposta un elemento", ToolKind.Destructive),
         ["try_bypass"] = ("Prova uno scavallo", ToolKind.Read),
         ["apply_bypass"] = ("Crea uno scavallo", ToolKind.Destructive),
+        ["list_types"] = ("Tipi disponibili", ToolKind.Read),
+        ["try_replace"] = ("Prova una sostituzione", ToolKind.Read),
+        ["apply_replace"] = ("Sostituisci elementi", ToolKind.Destructive),
         ["get_buried_settings"] = ("Limiti per le reti interrate", ToolKind.Read),
         ["set_buried_settings"] = ("Imposta i limiti per le reti interrate", ToolKind.Write),
         ["check_buried"] = ("Controlla le reti interrate", ToolKind.Read),
@@ -353,6 +356,32 @@ public static class Tools
                 (s, a) => s.ApplyBypass(a.Str("test") ?? "", (long)(a.Number("id") ?? 0), new ElementRef(a.Str("obstacleDocument") ?? "", (long)(a.Number("obstacleId") ?? 0)),
                                         a.Number("dxMm") ?? 0, a.Number("dyMm") ?? 0, a.Number("dzMm") ?? 0, a.Number("marginMm"), a.Number("angle"))),
 
+            new("list_types",
+                "The types loaded in the open model for one category (by name or code, e.g. Electrical Fixtures or OST_GenericModel; see describe_model), each with its family, its name, its id and how many elements have it. Use it before try_replace to find the type to change into: the user picks it, you never choose a type or a size for them on design grounds.",
+                Schema(Props(
+                    ("category", Str("Category of the types.")),
+                    ("nameContains", Str("Only the types whose family or type name contains this text, e.g. pozzett.")),
+                    ("limit", Num("How many types to list. Default 80."))), "category"),
+                (s, a) =>
+                {
+                    List<TypeInfo> all = s.ListTypes(a.Str("category") ?? "", a.Str("nameContains"));
+                    int limit = (int)(a.Number("limit") ?? 80);
+                    return new { total = all.Count, types = all.Take(limit) };
+                }),
+
+            new("try_replace",
+                "What would happen if elements took another type (for example chambers, boxes, light fittings or trays of another family or type: always within one category) or another size (straight trays, conduits, pipes and ducts; their fittings follow). Nothing changes in the model. " +
+                "Give the elements as ids, or as sameTypeAs (the id of one element: all those of its type) with an optional level; then typeId (from list_types) and/or widthMm, heightMm or diameterMm. The type and the size are the user's choice: ask, never pick them yourself. " +
+                "With 'test' the answer says which of their clashes in that test would go (resolved) and which would appear (created). 'lost' are parameters with a value that the new type does not have; 'disconnected' are elements whose joints would break: tell the user both. " +
+                "When 'tried' is false (in a workshared model, so that nothing is borrowed) clashes, parameters and joints were not measured: say so. Ids of every element you name.",
+                Schema(ReplaceProps()),
+                (s, a) => s.TryReplace(Replacement(a), a.Str("test"))),
+
+            new("apply_replace",
+                "Makes the change shown by try_replace, with the same values, as one change the user can undo in one step. The user sees it in the modelling program and it is done only if they agree. Parameters that the change empties but the new type has are written back with their old value, the workset too. Report what was changed, what was not and why, and the parameters lost, with ids.",
+                Schema(ReplaceProps()),
+                (s, a) => s.ApplyReplace(Replacement(a), a.Str("test"))),
+
             new("get_buried_settings",
                 "The limits saved for the check of buried networks (conduits and pipes in the ground), or null when none is saved yet. Buried networks are not checked on overlaps but on distances: between networks where they cross and where they run side by side, depth below the ground, slope, and stretches of conduit between chambers.",
                 Schema(Props()),
@@ -530,6 +559,25 @@ public static class Tools
         ("id", Num("Id of a single element to move. Same as ids with one entry.")),
         ("follow", Str("What moves along with the named elements: none (default), run, connected or context. See the description.")),
         ("dxMm", Num("Move along x.")), ("dyMm", Num("Move along y.")), ("dzMm", Num("Move along z.")));
+
+    static JsonObject ReplaceProps() => Props(
+        ("ids", StrList("Ids of the elements to change, in the host model.")),
+        ("sameTypeAs", Num("Instead of ids: the id of one element; all the elements of its type are changed.")),
+        ("level", Str("With sameTypeAs: only those on this level.")),
+        ("typeId", Num("Id of the new type, from list_types.")),
+        ("widthMm", Num("New width of straight trays or rectangular ducts.")),
+        ("heightMm", Num("New height of straight trays or rectangular ducts.")),
+        ("diameterMm", Num("New diameter of conduits, pipes or round ducts.")),
+        ("test", Str("Optional: name of a test, to see which clashes the change resolves or creates.")));
+
+    static ReplaceRequest Replacement(JsonElement a) => new()
+    {
+        Ids = MoveElements(a).Select(e => e.Id).ToList(),
+        SameTypeAs = a.Number("sameTypeAs") is double same ? (long)same : null,
+        Level = a.Str("level"),
+        TypeId = a.Number("typeId") is double type ? (long)type : null,
+        WidthMm = a.Number("widthMm"), HeightMm = a.Number("heightMm"), DiameterMm = a.Number("diameterMm"),
+    };
 
     static JsonObject BypassProps() => Props(
         ("test", Str("Name of the test to check against.")),

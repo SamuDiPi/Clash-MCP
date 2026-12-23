@@ -97,6 +97,18 @@ sealed class FakeSource : IModelSource
         return new BypassResult { Segments = { 901, 902, 903, 904 }, Fittings = { 911, 912, 913, 914 }, Copied = { "Workset", "Impianto" }, NotCopied = { "Coperchio → 911" } };
     }
 
+    public List<TypeInfo> Types = new();
+    public ReplacePlan Swap = new();
+    public ReplaceRequest? Swapped;
+    public List<TypeInfo> ListTypes(string category, string? nameContains) =>
+        Types.Where(t => nameContains is null || t.Label().Contains(nameContains, StringComparison.OrdinalIgnoreCase)).ToList();
+    public ReplacePlan TryReplace(ReplaceRequest request, TestDefinition? test, SearchOptions options, int limit) => Swap;
+    public ReplaceResult Replace(ReplaceRequest request, int limit)
+    {
+        Swapped = request;
+        return new ReplaceResult { Changed = Swap.Elements.ToList(), Restored = { "Impianto → 1" }, Lost = Swap.Lost.ToList() };
+    }
+
     public BuriedModel Buried = new();
     public BuriedSettings? LastBuried;
     public BuriedModel ReadBuried(BuriedSettings settings) { LastBuried = settings; return Buried; }
@@ -131,6 +143,8 @@ sealed class FakeApprover : IApprover
     public BypassOutcome? LastJump;
     public Decision ConfirmBuriedSettings(BuriedSettings settings) { Asked++; return Answer; }
     public Decision ConfirmBypass(BypassOutcome outcome) { Asked++; LastJump = outcome; return Answer; }
+    public ReplaceOutcome? LastSwap;
+    public Decision ConfirmReplace(ReplaceOutcome outcome) { Asked++; LastSwap = outcome; return Answer; }
     public string UserName => "tester";
     public Decision ConfirmRule(Rule rule, RulePreview preview) { Asked++; return Answer; }
     public int LastRulesAsked;

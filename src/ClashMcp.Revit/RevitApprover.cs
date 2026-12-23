@@ -158,6 +158,41 @@ public sealed class RevitApprover : IApprover
         return Ask("Creare questo scavallo?", text.ToString(), "Crea", "Non creare");
     }
 
+    public Decision ConfirmReplace(ReplaceOutcome o)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"Elementi da cambiare: {o.Count} ({o.Category})");
+        text.AppendLine("ID: " + string.Join(", ", o.Elements.Take(20)) + (o.Elements.Count > 20 ? $" e altri {o.Elements.Count - 20}" : ""));
+        foreach ((string type, int count) in o.FromTypes.Take(6)) text.AppendLine($"  ora: {type} ({count})");
+        if (o.ToType is TypeInfo to) text.AppendLine($"Nuovo tipo: {to.Label()}");
+        if (o.DiameterMm is double d) text.AppendLine($"Nuovo diametro: {d:0} mm");
+        if (o.WidthMm is double w) text.AppendLine($"Nuova larghezza: {w:0} mm");
+        if (o.HeightMm is double h) text.AppendLine($"Nuova altezza: {h:0} mm");
+        if (o.Fittings is { Count: > 0 } fittings) text.AppendLine($"Si adeguano anche {fittings.Count} raccordi collegati.");
+        text.AppendLine();
+        if (!o.Tried)
+            text.AppendLine("La prova non ha cambiato il modello, che è condiviso: interferenze, parametri e collegamenti si vedranno dopo la sostituzione.");
+        else
+        {
+            if (o.Resolved.Count > 0 || o.Created.Count > 0 || o.Remaining > 0)
+                text.AppendLine($"Interferenze: {o.Resolved.Count} spariscono, {o.Created.Count} nuove, {o.Remaining} restano.");
+            foreach (RawClash c in o.Created.Take(6)) text.AppendLine($"  • nuova: {c.A.Label()} / {c.B.Label()}");
+            if (o.Lost is { Count: > 0 } lost)
+            {
+                text.AppendLine($"ATTENZIONE: il nuovo tipo non ha {lost.Count} parametri compilati, che si perdono:");
+                foreach (string p in lost.Take(8)) text.AppendLine($"  • {p}");
+            }
+            if (o.Disconnected is { Count: > 0 } off)
+                text.AppendLine($"ATTENZIONE: si staccano i collegamenti di {off.Count} elementi: {string.Join(", ", off.Take(12))}");
+        }
+        text.AppendLine("Workset e parametri che il nuovo tipo ha vengono mantenuti.");
+        if (o.Edit is { Shared: true })
+            text.AppendLine("Gli elementi vengono presi in prestito a tuo nome e restano tuoi fino alla prossima sincronizzazione.");
+        text.AppendLine();
+        text.AppendLine("La sostituzione si può annullare con Annulla di Revit, in un solo passo.");
+        return Ask("Sostituire questi elementi?", text.ToString(), "Sostituisci", "Non sostituire");
+    }
+
     public Decision ConfirmMove(IReadOnlyList<ElementRef> elements, double dxMm, double dyMm, double dzMm, MoveOutcome outcome)
     {
         bool many = elements.Count > 1;
